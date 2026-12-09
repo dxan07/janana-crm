@@ -1,0 +1,20 @@
+{% extends "clinic/base.html" %}
+{% block title %}Бэкапы — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Бэкапы</h1><div class="muted">Копия базы делается при запуске и закрытии программы.</div></div>
+  <div class="spacer"></div>
+  <form method="post">{% csrf_token %}<button class="btn primary" type="submit">💾 Сделать бэкап сейчас</button></form>
+</div>
+<div class="grid grid-2 mb">
+  <div class="tile"><div class="label">Папка с бэкапами</div><div class="small" style="word-break:break-all">{{ folder }}</div></div>
+  <div class="tile"><div class="label">Доп. копия (флешка / внешний диск)</div><div class="small">{{ extra|default:"не задана — укажите в Настройки → Настройки клиники" }}</div></div>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>Файл</th><th>Когда</th><th class="right">Размер</th></tr></thead>
+    <tbody>{% for f in files %}<tr><td>{{ f.name }}</td><td>{{ f.time|date:"d.m.Y H:i" }}</td><td class="right">{{ f.size|filesizeformat }}</td></tr>{% empty %}<tr><td colspan="3" class="muted">Бэкапов пока нет.</td></tr>{% endfor %}</tbody>
+  </table>
+  <p class="muted small">Как восстановить: закройте программу, скопируйте нужный файл в {{ data_dir }} под именем <b>janana.sqlite3</b> (старый файл переименуйте), запустите программу.</p>
+</div>
+{% endblock %}

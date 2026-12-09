@@ -1,0 +1,68 @@
+{% extends "clinic/base.html" %}
+{% block title %}{{ p }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1>{{ p.full_name }}</h1>
+    <div class="muted">{% if p.birth_date %}{{ p.birth_date|date:"d.m.Y" }} ({{ p.age }} лет){% endif %}{% if p.iin %} · ИИН {{ p.iin }}{% endif %}{% if p.phone %} · {{ p.phone }}{% endif %}
+    {% if p.benefit %} · <span class="badge gold">{{ p.get_benefit_display }}</span>{% endif %}</div>
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'patient_edit' p.pk %}">✎ Изменить</a>
+  <a class="btn" href="{% url 'certificate_new' p.pk %}">📄 Справка</a>
+  <a class="btn gold" href="{% url 'sale_new' %}?patient={{ p.pk }}">💳 Оплата</a>
+  <a class="btn primary" href="{% url 'appointment_new' %}?patient={{ p.pk }}">+ Записать</a>
+</div>
+
+<div class="grid grid-3 mb">
+  <div class="tile"><div class="label">Адрес</div><div>{{ p.address|default:"—" }}</div></div>
+  <div class="tile"><div class="label">Представитель</div><div>{{ p.guardian|default:"—" }}</div></div>
+  <div class="tile"><div class="label">Заметки</div><div>{{ p.notes|default:"—"|linebreaksbr }}</div></div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Визиты</h2>
+    <table class="list">
+      <thead><tr><th>Дата</th><th>Врач</th><th>Услуга</th><th>Статус</th></tr></thead>
+      <tbody>
+      {% for a in appointments %}
+        <tr>
+          <td class="nowrap"><a href="{% url 'appointment_edit' a.pk %}">{{ a.date|date:"d.m.Y" }} {{ a.start_time|time:"H:i" }}</a></td>
+          <td>{{ a.doctor.short_name }}</td>
+          <td>{{ a.service.name|default:"—" }}</td>
+          <td><span class="badge {{ a.status }}">{{ a.get_status_display }}</span></td>
+        </tr>
+      {% empty %}<tr><td colspan="4" class="muted">Визитов пока нет.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <h2>Оплаты</h2>
+      <table class="list">
+        <thead><tr><th>Чек</th><th>Позиции</th><th class="right">Сумма, ₸</th></tr></thead>
+        <tbody>
+        {% for s in sales %}
+          <tr>
+            <td class="nowrap"><a href="{% url 'sale_detail' s.pk %}">№{{ s.pk }}</a><br><span class="muted small">{{ s.created_at|date:"d.m.Y" }}</span></td>
+            <td class="small">{% for i in s.items.all %}{{ i.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+            <td class="right nowrap">{{ s.total|floatformat:"0g" }}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}</td>
+          </tr>
+        {% empty %}<tr><td colspan="3" class="muted">Оплат пока нет.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Справки</h2>
+      <table class="list">
+        <tbody>
+        {% for c in certificates %}
+          <tr><td><a href="{% url 'certificate_print' c.pk %}">№{{ c.number }} — {{ c.title }}</a></td><td class="nowrap">{{ c.issue_date|date:"d.m.Y" }}</td><td>{{ c.doctor.short_name|default:"" }}</td></tr>
+        {% empty %}<tr><td class="muted">Справок пока нет.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

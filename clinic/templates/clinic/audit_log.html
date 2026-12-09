@@ -1,0 +1,11 @@
+{% extends "clinic/base.html" %}
+{% block title %}Журнал — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar"><div><h1>Журнал действий</h1><div class="muted">Последние 300 записей: кто что сделал. Изменить или удалить журнал нельзя.</div></div></div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>Когда</th><th>Кто</th><th>Действие</th><th>Подробности</th></tr></thead>
+    <tbody>{% for e in entries %}<tr><td class="nowrap">{{ e.created_at|date:"d.m.Y H:i" }}</td><td>{{ e.user.username|default:"—" }}</td><td>{{ e.action }}</td><td class="small">{{ e.details }}</td></tr>{% empty %}<tr><td colspan="4" class="muted">Пока пусто.</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endblock %}

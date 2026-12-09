@@ -1,0 +1,64 @@
+name: Tests and Windows build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py test clinic
+        env:
+          JANANA_DATA_DIR: ${{ runner.temp }}/janana-test
+
+  build-windows:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: pyinstaller janana.spec --noconfirm
+      - name: Smoke test (server mode)
+        shell: pwsh
+        env:
+          JANANA_DATA_DIR: ${{ runner.temp }}\janana-smoke
+        run: |
+          $p = Start-Process -FilePath dist\JanAnaCRM\JanAnaCRM.exe -ArgumentList "--server","--port","8799" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 1
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8799/setup/; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { Get-Content "$env:JANANA_DATA_DIR\janana.log" -ErrorAction SilentlyContinue; exit 1 }
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item packaging\install-shortcut.bat dist\JanAnaCRM\
+          Compress-Archive -Path dist\JanAnaCRM -DestinationPath JanAnaCRM-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JanAnaCRM-windows
+          path: JanAnaCRM-windows.zip
+          retention-days: 30
+      - name: Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: JanAnaCRM-windows.zip

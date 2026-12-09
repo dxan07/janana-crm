@@ -1,0 +1,63 @@
+{% extends "clinic/base.html" %}
+{% block title %}Расписание — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1>Расписание</h1>
+    <div class="muted">{{ day|date:"l, j E Y" }}{% if day == today %} · сегодня{% endif %}</div>
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="?date={{ prev|date:'Y-m-d' }}">←</a>
+  <a class="btn" href="?date={{ today|date:'Y-m-d' }}">Сегодня</a>
+  <a class="btn" href="?date={{ next|date:'Y-m-d' }}">→</a>
+  <form method="get"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}" onchange="this.form.submit()" style="width:160px"></form>
+  <a class="btn primary" href="{% url 'appointment_new' %}?date={{ day|date:'Y-m-d' }}">+ Новая запись</a>
+</div>
+
+<div class="grid grid-4 mb">
+  <div class="tile accent"><div class="label">Записей на день</div><div class="value">{{ stats.total }}</div></div>
+  <div class="tile"><div class="label">Пришли / приняты</div><div class="value">{{ stats.arrived }}</div></div>
+  <div class="tile"><div class="label">Ждут оплаты</div><div class="value gold">{{ stats.to_pay }}</div></div>
+  <div class="tile"><div class="label">Не пришли</div><div class="value">{{ stats.no_show }}</div></div>
+</div>
+
+{% if not doctors %}
+  <div class="card">
+    <h2>Врачей пока нет</h2>
+    <p class="muted">Добавьте врачей в {% if can_settings %}<a href="{% url 'admin:clinic_doctor_add' %}">Настройки → Врачи</a>{% else %}настройках (попросите администратора){% endif %}, и здесь появится сетка расписания.</p>
+  </div>
+{% else %}
+<div class="legend mb">
+  <span class="badge booked">Записан</span><span class="badge confirmed">Подтвердил</span>
+  <span class="badge arrived">Пришёл</span><span class="badge done">Принят</span>
+  <span class="badge no_show">Не пришёл</span><span class="badge cancelled">Отменён</span>
+  <span class="muted">· ✓ — оплачено · нажмите на пустую клетку, чтобы записать</span>
+</div>
+<div class="sched-wrap">
+  <div class="sched" style="grid-template-columns: 64px repeat({{ n_cols }}, minmax(160px, 1fr));">
+    <div class="head" style="grid-column:1;grid-row:1"></div>
+    {% for d in doctors %}
+      <div class="head" style="grid-column:{{ forloop.counter|add:1 }};grid-row:1;border-top:4px solid {{ d.color }}">
+        {{ d.short_name }}<span class="spec">{{ d.specialty }}</span>
+      </div>
+    {% endfor %}
+    {% for t in time_rows %}
+      <div class="time" style="grid-column:1;grid-row:{{ t.row }}">{{ t.time|time:"H:i" }}</div>
+    {% endfor %}
+    {% for c in cells %}
+      <a class="cell" style="grid-column:{{ c.col }};grid-row:{{ c.row }}"
+         href="{% url 'appointment_new' %}?date={{ day|date:'Y-m-d' }}&time={{ c.time|time:'H:i' }}&doctor={{ c.doctor.pk }}"
+         title="Записать к {{ c.doctor.short_name }} на {{ c.time|time:'H:i' }}"></a>
+    {% endfor %}
+    {% for b in blocks %}
+      <a class="appt {{ b.a.status }}" href="{% url 'appointment_edit' b.a.pk %}"
+         style="grid-column:{{ b.col }};grid-row:{{ b.row }} / span {{ b.span }}">
+        <span class="t">{{ b.a.start_time|time:"H:i" }}{% if b.paid %} <span class="paid">✓</span>{% endif %}</span>
+        <span class="n">{{ b.a.patient.last_name }} {{ b.a.patient.first_name|slice:":1" }}.</span>
+        {% if b.span > 1 %}<span class="s">{{ b.a.service.name|default:b.a.note }}</span>{% endif %}
+      </a>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

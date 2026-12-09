@@ -1,0 +1,27 @@
+{% extends "clinic/base.html" %}
+{% block title %}{% if instance %}{{ instance }}{% else %}Новый пациент{% endif %} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>{% if instance %}Редактирование: {{ instance }}{% else %}Новый пациент{% endif %}</h1>
+  <div class="spacer"></div>
+  <a class="btn" href="{% if instance %}{{ instance.get_absolute_url }}{% else %}{% url 'patient_list' %}{% endif %}">← Назад</a>
+</div>
+<form method="post" class="card" style="max-width:900px">{% csrf_token %}
+  {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+  <div class="form-grid">
+    {% with f=form.last_name %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.first_name %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.middle_name %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.iin %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.birth_date %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.gender %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.phone %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.benefit %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.address full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.guardian full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.notes full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+  </div>
+  <p class="muted small">Дата рождения и пол заполнятся из ИИН автоматически, если их оставить пустыми.</p>
+  <button class="btn primary" type="submit">Сохранить</button>
+</form>
+{% endblock %}

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+build/
+dist/
+staticfiles/
+*.sqlite3
+*.sqlite3-*
+secret.key
+.venv/
+venv/
+.env
+*.log
+.ruff_cache/

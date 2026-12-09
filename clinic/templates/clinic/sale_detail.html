@@ -1,0 +1,40 @@
+{% extends "clinic/base.html" %}
+{% load static %}
+{% block title %}Чек №{{ sale.pk }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="no-print">
+  <a class="btn" href="{% url 'sale_list' %}">← Касса</a>
+  <button class="btn primary" onclick="window.print()">🖨 Печать квитанции</button>
+  {% if sale.appointment %}<a class="btn" href="{% url 'appointment_edit' sale.appointment.pk %}">К записи</a>{% endif %}
+  {% if sale.patient %}<a class="btn" href="{% url 'certificate_new' sale.patient.pk %}">📄 Справка</a>{% endif %}
+</div>
+<div class="print-page">
+  <div class="print-head">
+    <img src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
+    <div class="req">{{ clinic.legal_name }}{% if clinic.bin %}<br>БИН {{ clinic.bin }}{% endif %}{% if clinic.address %}<br>{{ clinic.address }}{% endif %}{% if clinic.phone %}<br>{{ clinic.phone }}{% endif %}</div>
+  </div>
+  <div class="print-title">КВИТАНЦИЯ №{{ sale.pk }}</div>
+  <div class="print-num">{{ sale.created_at|date:"d.m.Y H:i" }} · не является фискальным чеком</div>
+  {% if sale.status == "refunded" %}<div class="alert">Возврат. Причина: {{ sale.refund_reason }}</div>{% endif %}
+  <p>Пациент: <b>{{ sale.patient.full_name|default:"—" }}</b>{% if sale.doctor %}<br>Врач: {{ sale.doctor }}{% endif %}</p>
+  <table class="list">
+    <thead><tr><th>Позиция</th><th class="right">Цена</th><th class="right">Кол-во</th><th class="right">Сумма, ₸</th></tr></thead>
+    <tbody>
+      {% for i in sale.items.all %}<tr><td>{{ i.name }}</td><td class="right">{{ i.price|floatformat:"0g" }}</td><td class="right">{{ i.quantity }}</td><td class="right">{{ i.line_total|floatformat:"0g" }}</td></tr>{% endfor %}
+      {% if sale.discount_percent or sale.discount_amount %}<tr><td colspan="3">Скидка{% if sale.discount_percent %} {{ sale.discount_percent|floatformat:"-2" }}%{% endif %}{% if sale.discount_amount %} + {{ sale.discount_amount|floatformat:"0g" }} ₸{% endif %}</td><td class="right">−{{ sale.discount_total|floatformat:"0g" }}</td></tr>{% endif %}
+      <tr><td colspan="3"><b>Итого</b> ({{ sale.get_method_display }})</td><td class="right"><b>{{ sale.total|floatformat:"0g" }}</b></td></tr>
+    </tbody>
+  </table>
+  <div class="print-sign"><div>Кассир: {{ sale.created_by.get_full_name|default:sale.created_by.username }}</div><div class="line"></div></div>
+</div>
+
+{% if sale.status == "paid" %}
+<div class="card no-print" style="max-width:760px;margin:16px auto 0">
+  <h2>Возврат</h2>
+  <form method="post" action="{% url 'sale_refund' sale.pk %}" style="display:flex;gap:10px">{% csrf_token %}
+    <input type="text" name="reason" placeholder="Причина возврата (обязательно)" required>
+    <button class="btn danger" type="submit" onclick="return confirm('Отметить чек как возврат?')">Оформить возврат</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,44 @@
+from django.contrib import admin
+from django.contrib.auth import views as auth_views
+from django.contrib.staticfiles.views import serve as static_serve
+from django.urls import path, re_path
+
+from clinic import views
+
+admin.site.site_header = "JanAna clinic — настройки"
+admin.site.site_title = "JanAna CRM"
+admin.site.index_title = "Настройки"
+
+urlpatterns = [
+    path("", views.schedule, name="schedule"),
+    path("setup/", views.first_run, name="first_run"),
+    path("login/", auth_views.LoginView.as_view(template_name="clinic/login.html"), name="login"),
+    path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+
+    path("appointments/new/", views.appointment_form, name="appointment_new"),
+    path("appointments/<int:pk>/", views.appointment_form, name="appointment_edit"),
+    path("appointments/<int:pk>/status/", views.appointment_status, name="appointment_status"),
+
+    path("patients/", views.patient_list, name="patient_list"),
+    path("patients/new/", views.patient_form, name="patient_new"),
+    path("patients/search/", views.patient_search, name="patient_search"),
+    path("patients/<int:pk>/", views.patient_detail, name="patient_detail"),
+    path("patients/<int:pk>/edit/", views.patient_form, name="patient_edit"),
+    path("patients/<int:patient_pk>/certificate/", views.certificate_new, name="certificate_new"),
+
+    path("cash/", views.sale_list, name="sale_list"),
+    path("cash/new/", views.sale_new, name="sale_new"),
+    path("cash/<int:pk>/", views.sale_detail, name="sale_detail"),
+    path("cash/<int:pk>/refund/", views.sale_refund, name="sale_refund"),
+
+    path("certificates/<int:pk>/", views.certificate_print, name="certificate_print"),
+
+    path("reports/", views.reports, name="reports"),
+    path("reports/export/", views.reports_export, name="reports_export"),
+    path("backups/", views.backups_page, name="backups"),
+    path("log/", views.audit_log, name="audit_log"),
+
+    path("settings/", admin.site.urls),
+    # Статика отдаётся самим Django: программа работает только на этом компьютере.
+    re_path(r"^static/(?P<path>.*)$", static_serve, {"insecure": True}),
+]

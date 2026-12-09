@@ -1,0 +1,23 @@
+{% extends "clinic/base.html" %}
+{% load static %}
+{% block title %}Справка №{{ cert.number }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="no-print">
+  <a class="btn" href="{{ cert.patient.get_absolute_url }}">← Карточка пациента</a>
+  <button class="btn primary" onclick="window.print()">🖨 Печать</button>
+</div>
+<div class="print-page">
+  <div class="print-head">
+    <img src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
+    <div class="req">{{ clinic.legal_name }}{% if clinic.bin %}<br>БИН {{ clinic.bin }}{% endif %}{% if clinic.license %}<br>Лицензия № {{ clinic.license }}{% endif %}{% if clinic.address %}<br>{{ clinic.address }}{% endif %}{% if clinic.phone %}<br>{{ clinic.phone }}{% endif %}</div>
+  </div>
+  <div class="print-title">{{ cert.title }}</div>
+  <div class="print-num">№ {{ cert.number }} от {{ cert.issue_date|date:"d.m.Y" }}</div>
+  <div class="print-body">{{ cert.body }}</div>
+  <div class="print-sign">
+    <div>Врач: {{ cert.doctor.full_name|default:"________________" }}{% if cert.doctor %}<br><span class="muted small">{{ cert.doctor.specialty }}</span>{% endif %}</div>
+    <div><div class="line"></div><div class="muted small" style="text-align:center">подпись</div></div>
+  </div>
+  <div style="margin-top:28px" class="muted small">М. П.</div>
+</div>
+{% endblock %}

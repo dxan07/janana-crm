@@ -1,0 +1,131 @@
+{% extends "clinic/base.html" %}
+{% block title %}{% if instance %}Запись{% else %}Новая запись{% endif %} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1>{% if instance %}Запись: {{ instance.patient }}{% else %}Новая запись{% endif %}</h1>
+    {% if instance %}<div class="muted">{{ instance.date|date:"j E Y" }}, {{ instance.start_time|time:"H:i" }} · {{ instance.doctor }} · <span class="badge {{ instance.status }}">{{ instance.get_status_display }}</span>{% if instance.is_paid %} <span class="badge paid">Оплачено</span>{% endif %}</div>{% endif %}
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="/?date={% if instance %}{{ instance.date|date:'Y-m-d' }}{% else %}{{ form.date.value|default:'' }}{% endif %}">← К расписанию</a>
+</div>
+
+{% if instance %}
+<div class="card mb">
+  <h2>Действия</h2>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    {% for value, label in instance.STATUS_CHOICES %}
+      {% if value != instance.status %}
+      <form method="post" action="{% url 'appointment_status' instance.pk %}">{% csrf_token %}
+        <input type="hidden" name="status" value="{{ value }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn sm" type="submit">{{ label }}</button>
+      </form>
+      {% endif %}
+    {% endfor %}
+    <span class="spacer" style="flex:1"></span>
+    <a class="btn gold" href="{% url 'sale_new' %}?appointment={{ instance.pk }}">💳 Оплата</a>
+    <a class="btn" href="{% url 'certificate_new' instance.patient.pk %}?appointment={{ instance.pk }}">📄 Справка</a>
+    <a class="btn" href="{% url 'patient_detail' instance.patient.pk %}">👤 Карточка</a>
+  </div>
+</div>
+{% endif %}
+
+<form method="post" class="grid grid-2">{% csrf_token %}
+  <div class="card">
+    <h2>Пациент</h2>
+    {{ form.patient }}
+    {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+    {% for e in quick.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+    <div class="search-box field">
+      <label for="psearch">Найти: фамилия, телефон или ИИН</label>
+      <input id="psearch" type="search" autocomplete="off" placeholder="Начните вводить…">
+      <div class="search-results" id="presults"></div>
+    </div>
+    <div id="pchosen" class="chosen" style="{% if not patient %}display:none{% endif %}">
+      <span>✔</span><b id="pchosen-name">{{ patient.full_name }}</b>
+      <span class="muted small" id="pchosen-info">{{ patient.phone }}</span>
+      <span class="x" id="pclear" title="Убрать">✕</span>
+    </div>
+    <div id="newp" style="margin-top:14px;{% if patient %}display:none{% endif %}">
+      <div class="muted small" style="margin-bottom:8px">…или новый пациент (подробности можно заполнить потом в карточке):</div>
+      <div class="form-grid">
+        {% with f=quick.new_last_name %}{% include "clinic/_field.html" %}{% endwith %}
+        {% with f=quick.new_first_name %}{% include "clinic/_field.html" %}{% endwith %}
+        {% with f=quick.new_phone %}{% include "clinic/_field.html" %}{% endwith %}
+        {% with f=quick.new_iin %}{% include "clinic/_field.html" %}{% endwith %}
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Приём</h2>
+    <div class="form-grid">
+      {% with f=form.doctor full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.service full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.date %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.start_time %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.duration_min %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.status %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.source %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.note %}{% include "clinic/_field.html" %}{% endwith %}
+    </div>
+    <button class="btn primary" type="submit">Сохранить запись</button>
+  </div>
+</form>
+{{ services_json|json_script:"svc-durations" }}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const input = document.getElementById('psearch');
+  const box = document.getElementById('presults');
+  const hidden = document.getElementById('id_patient');
+  const chosen = document.getElementById('pchosen');
+  const newp = document.getElementById('newp');
+  let timer;
+  function choose(p) {
+    hidden.value = p.id;
+    document.getElementById('pchosen-name').textContent = p.name;
+    document.getElementById('pchosen-info').textContent = [p.phone, p.birth].filter(Boolean).join(' · ');
+    chosen.style.display = 'flex'; newp.style.display = 'none';
+    box.classList.remove('open'); input.value = '';
+  }
+  document.getElementById('pclear').onclick = function () {
+    hidden.value = ''; chosen.style.display = 'none'; newp.style.display = 'block'; input.focus();
+  };
+  input.addEventListener('input', function () {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { box.classList.remove('open'); return; }
+    timer = setTimeout(async function () {
+      const r = await fetch('{% url "patient_search" %}?q=' + encodeURIComponent(q));
+      const data = await r.json();
+      box.innerHTML = '';
+      if (!data.results.length) {
+        const d = document.createElement('div'); d.className = 'muted';
+        d.textContent = 'Не найдено — заполните «новый пациент» ниже'; box.appendChild(d);
+      }
+      data.results.forEach(function (p) {
+        const d = document.createElement('div');
+        const b = document.createElement('b'); b.textContent = p.name; d.appendChild(b);
+        const s = document.createElement('span'); s.className = 'muted small';
+        s.textContent = '  ' + [p.phone, p.birth, p.iin].filter(Boolean).join(' · ');
+        d.appendChild(s);
+        d.onclick = function () { choose(p); };
+        box.appendChild(d);
+      });
+      box.classList.add('open');
+    }, 200);
+  });
+  // Длительность подставляется из услуги.
+  const durations = JSON.parse(document.getElementById('svc-durations').textContent);
+  const svc = document.getElementById('id_service');
+  const dur = document.getElementById('id_duration_min');
+  if (svc && dur) svc.addEventListener('change', function () {
+    const m = durations[svc.value]; if (m) dur.value = m;
+  });
+})();
+</script>
+{% endblock %}

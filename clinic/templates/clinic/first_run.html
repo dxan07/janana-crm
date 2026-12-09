@@ -1,0 +1,12 @@
+{% load static %}<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Первый запуск — JanAna CRM</title>
+<link rel="stylesheet" href="{% static 'clinic/app.css' %}">
+<style>.center{min-height:100vh;display:grid;place-items:center;padding:20px}.box{width:440px}.box img{width:220px;display:block;margin:0 auto 16px}</style>
+</head><body><div class="center"><form class="card box" method="post">{% csrf_token %}
+  <img src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
+  <h1>Первый запуск</h1>
+  <p class="muted">Создайте учётную запись администратора. Потом в «Настройках» добавьте сотрудников, врачей и проверьте прайс.</p>
+  {% for f in form %}{% include "clinic/_field.html" %}{% endfor %}
+  {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+  <button class="btn primary" type="submit">Создать и войти</button>
+</form></div></body></html>

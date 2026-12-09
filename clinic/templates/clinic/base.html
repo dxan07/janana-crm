@@ -1,0 +1,44 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}JanAna CRM{% endblock %}</title>
+  <link rel="icon" href="{% static 'clinic/icon.png' %}">
+  <link rel="stylesheet" href="{% static 'clinic/app.css' %}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+{% with name=request.resolver_match.url_name %}
+<div class="app">
+  <aside class="side">
+    <img class="logo" src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
+    <nav class="nav">
+      <a href="{% url 'schedule' %}" class="{% if name == 'schedule' or name == 'appointment_new' or name == 'appointment_edit' %}active{% endif %}"><span class="ico">📅</span>Расписание</a>
+      <a href="{% url 'patient_list' %}" class="{% if name == 'patient_list' or name == 'patient_detail' or name == 'patient_new' or name == 'patient_edit' or name == 'certificate_new' %}active{% endif %}"><span class="ico">👤</span>Пациенты</a>
+      <a href="{% url 'sale_list' %}" class="{% if name == 'sale_list' or name == 'sale_new' or name == 'sale_detail' %}active{% endif %}"><span class="ico">💳</span>Касса</a>
+      {% if is_director %}
+      <a href="{% url 'reports' %}" class="{% if name == 'reports' %}active{% endif %}"><span class="ico">📊</span>Отчёты</a>
+      <a href="{% url 'backups' %}" class="{% if name == 'backups' %}active{% endif %}"><span class="ico">💾</span>Бэкапы</a>
+      <a href="{% url 'audit_log' %}" class="{% if name == 'audit_log' %}active{% endif %}"><span class="ico">🧾</span>Журнал</a>
+      {% endif %}
+      {% if can_settings %}
+      <a href="{% url 'admin:index' %}"><span class="ico">⚙️</span>Настройки</a>
+      {% endif %}
+    </nav>
+    <div class="user">
+      {{ request.user.get_full_name|default:request.user.username }}
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}
+        · <button class="btn sm" type="submit">Выйти</button>
+      </form>
+    </div>
+  </aside>
+  <main class="main">
+    {% if messages %}<ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+{% endwith %}
+{% block scripts %}{% endblock %}
+</body>
+</html>

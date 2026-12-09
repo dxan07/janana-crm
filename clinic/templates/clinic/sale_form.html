@@ -1,0 +1,184 @@
+{% extends "clinic/base.html" %}
+{% block title %}Оплата — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1>Оплата</h1>
+    {% if appt %}<div class="muted">Запись: {{ appt.date|date:"d.m.Y" }} {{ appt.start_time|time:"H:i" }} · {{ appt.doctor }}</div>{% endif %}
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'sale_list' %}">← Касса</a>
+</div>
+{% for e in errors %}<div class="alert">{{ e }}</div>{% endfor %}
+
+<form method="post" id="saleform">{% csrf_token %}
+  <input type="hidden" name="appointment" value="{{ appt.pk|default:'' }}">
+  <input type="hidden" name="patient" id="id_patient" value="{{ patient.pk|default:'' }}">
+  <div class="grid grid-2 mb">
+    <div class="card">
+      <h2>Пациент</h2>
+      <div class="search-box field" id="psearch-wrap" style="{% if patient %}display:none{% endif %}">
+        <label for="psearch">Найти пациента (можно не указывать — например, продажа мёда)</label>
+        <input id="psearch" type="search" autocomplete="off" placeholder="Фамилия, телефон или ИИН">
+        <div class="search-results" id="presults"></div>
+      </div>
+      <div id="pchosen" class="chosen" style="{% if not patient %}display:none{% endif %}">
+        <span>✔</span><b id="pchosen-name">{{ patient.full_name }}</b>
+        <span class="badge gold" id="pchosen-benefit" style="{% if not patient.benefit %}display:none{% endif %}">льгота</span>
+        <span class="x" id="pclear" title="Убрать">✕</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Врач</h2>
+      <div class="field">
+        <label for="id_doctor">Кому засчитать в отчётах</label>
+        <select name="doctor" id="id_doctor">
+          <option value="">— без врача —</option>
+          {% for d in doctors %}<option value="{{ d.pk }}" {% if appt and appt.doctor_id == d.pk %}selected{% endif %}>{{ d }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field"><label for="id_comment">Комментарий</label><input type="text" name="comment" id="id_comment"></div>
+    </div>
+  </div>
+
+  <div class="card mb">
+    <h2>Позиции</h2>
+    <p class="muted small" style="margin-top:-6px">Выберите из прайса или впишите любую услугу и сумму вручную. Цену можно менять.</p>
+    <table class="items" style="width:100%">
+      <thead><tr class="muted small"><td>Из прайса</td><td>Название</td><td style="width:140px">Цена, ₸</td><td style="width:90px">Кол-во</td><td style="width:130px" class="right">Сумма</td><td></td></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <button type="button" class="btn sm" id="addrow" style="margin-top:8px">+ Добавить позицию</button>
+  </div>
+
+  <div class="grid grid-2">
+    <div class="card">
+      <h2>Скидка и способ оплаты</h2>
+      <div class="form-grid">
+        <div class="field"><label for="disc_p">Скидка, %</label><input type="number" min="0" max="100" step="1" name="discount_percent" id="disc_p" value="{{ default_discount }}"></div>
+        <div class="field"><label for="disc_a">Скидка, ₸</label><input type="number" min="0" step="1" name="discount_amount" id="disc_a" value="0"></div>
+      </div>
+      <div class="field">
+        <label>Способ оплаты</label>
+        <div style="display:flex;gap:14px;flex-wrap:wrap">
+          {% for v, l in methods %}<label style="display:flex;gap:6px;align-items:center;color:var(--ink);font-size:15px"><input type="radio" name="method" value="{{ v }}" {% if forloop.first %}checked{% endif %}> {{ l }}</label>{% endfor %}
+        </div>
+      </div>
+      <div class="form-grid" id="mixed" style="display:none">
+        <div class="field"><label>Наличными</label><input type="number" min="0" name="paid_cash" value="0"></div>
+        <div class="field"><label>Kaspi</label><input type="number" min="0" name="paid_kaspi" value="0"></div>
+        <div class="field"><label>Картой</label><input type="number" min="0" name="paid_card" value="0"></div>
+        <div class="field"><label>Переводом</label><input type="number" min="0" name="paid_bank" value="0"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Итого</h2>
+      <div class="muted">Без скидки: <span id="sub">0</span> ₸ · скидка: <span id="disc">0</span> ₸</div>
+      <div class="total-box"><span id="total">0</span> ₸</div>
+      <button class="btn primary" type="submit" style="margin-top:14px">✔ Принять оплату</button>
+    </div>
+  </div>
+</form>
+
+<template id="rowtpl">
+  <tr>
+    <td><select name="item_service" class="svc"><option value="">— вручную —</option>
+      {% regroup services by category as groups %}
+      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}" data-price="{{ s.price|floatformat:0 }}" data-name="{{ s.name }}">{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
+    </select></td>
+    <td><input type="text" name="item_name" class="nm" placeholder="Название услуги или товара"></td>
+    <td><input type="number" name="item_price" class="pr" min="0" step="1" value="0"></td>
+    <td><input type="number" name="item_qty" class="qt" min="1" step="1" value="1"></td>
+    <td class="right"><b class="lt">0</b></td>
+    <td><button type="button" class="btn sm danger del" title="Убрать">✕</button></td>
+  </tr>
+</template>
+{{ initial_items|json_script:"initial-items" }}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const fmt = n => Math.round(n).toLocaleString('ru-RU');
+  const rows = document.getElementById('rows');
+  const tpl = document.getElementById('rowtpl');
+  function recalc() {
+    let sub = 0;
+    rows.querySelectorAll('tr').forEach(function (tr) {
+      const p = parseFloat(tr.querySelector('.pr').value) || 0;
+      const q = parseInt(tr.querySelector('.qt').value) || 1;
+      tr.querySelector('.lt').textContent = fmt(p * q); sub += p * q;
+    });
+    const dp = parseFloat(document.getElementById('disc_p').value) || 0;
+    const da = parseFloat(document.getElementById('disc_a').value) || 0;
+    const disc = Math.min(sub, Math.round(sub * dp / 100) + da);
+    document.getElementById('sub').textContent = fmt(sub);
+    document.getElementById('disc').textContent = fmt(disc);
+    document.getElementById('total').textContent = fmt(sub - disc);
+  }
+  function addRow(item) {
+    const tr = tpl.content.firstElementChild.cloneNode(true);
+    const svc = tr.querySelector('.svc');
+    if (item) {
+      svc.value = item.service || '';
+      tr.querySelector('.nm').value = item.name || '';
+      tr.querySelector('.pr').value = item.price || 0;
+      tr.querySelector('.qt').value = item.qty || 1;
+    }
+    svc.addEventListener('change', function () {
+      const o = svc.selectedOptions[0];
+      if (o && o.dataset.price !== undefined) {
+        tr.querySelector('.nm').value = o.dataset.name; tr.querySelector('.pr').value = o.dataset.price;
+      }
+      recalc();
+    });
+    tr.querySelector('.del').onclick = function () { tr.remove(); recalc(); };
+    tr.querySelectorAll('input').forEach(i => i.addEventListener('input', recalc));
+    rows.appendChild(tr); recalc();
+  }
+  document.getElementById('addrow').onclick = () => addRow();
+  ['disc_p', 'disc_a'].forEach(id => document.getElementById(id).addEventListener('input', recalc));
+  const items = JSON.parse(document.getElementById('initial-items').textContent);
+  if (items.length) items.forEach(addRow); else addRow();
+  document.querySelectorAll('input[name=method]').forEach(r => r.addEventListener('change', function () {
+    document.getElementById('mixed').style.display = this.value === 'mixed' ? 'grid' : 'none';
+  }));
+
+  // Поиск пациента
+  const input = document.getElementById('psearch'), box = document.getElementById('presults');
+  const hidden = document.getElementById('id_patient');
+  let timer;
+  document.getElementById('pclear').onclick = function () {
+    hidden.value = ''; document.getElementById('pchosen').style.display = 'none';
+    document.getElementById('psearch-wrap').style.display = 'block';
+  };
+  input.addEventListener('input', function () {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { box.classList.remove('open'); return; }
+    timer = setTimeout(async function () {
+      const r = await fetch('{% url "patient_search" %}?q=' + encodeURIComponent(q));
+      const data = await r.json();
+      box.innerHTML = '';
+      data.results.forEach(function (p) {
+        const d = document.createElement('div');
+        d.textContent = p.name + (p.phone ? '  · ' + p.phone : '');
+        d.onclick = function () {
+          hidden.value = p.id;
+          document.getElementById('pchosen-name').textContent = p.name;
+          document.getElementById('pchosen-benefit').style.display = p.benefit ? 'inline-block' : 'none';
+          if (p.benefit && !(parseFloat(document.getElementById('disc_p').value) > 0)) {
+            document.getElementById('disc_p').value = 10; recalc();
+          }
+          document.getElementById('pchosen').style.display = 'flex';
+          document.getElementById('psearch-wrap').style.display = 'none';
+          box.classList.remove('open');
+        };
+        box.appendChild(d);
+      });
+      box.classList.toggle('open', data.results.length > 0);
+    }, 200);
+  });
+})();
+</script>
+{% endblock %}

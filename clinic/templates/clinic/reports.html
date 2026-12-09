@@ -1,0 +1,82 @@
+{% extends "clinic/base.html" %}
+{% load static %}
+{% block title %}Отчёты — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Отчёты</h1><div class="muted">{{ start|date:"d.m.Y" }} — {{ end|date:"d.m.Y" }}</div></div>
+  <div class="spacer"></div>
+  <form method="get" style="display:flex;gap:8px;align-items:center">
+    <input type="date" name="from" value="{{ start|date:'Y-m-d' }}" style="width:160px">
+    <span class="muted">—</span>
+    <input type="date" name="to" value="{{ end|date:'Y-m-d' }}" style="width:160px">
+    <button class="btn" type="submit">Показать</button>
+  </form>
+  <a class="btn gold" href="{% url 'reports_export' %}?from={{ start|date:'Y-m-d' }}&to={{ end|date:'Y-m-d' }}">⬇ Excel</a>
+</div>
+
+<div class="grid grid-4 mb">
+  <div class="tile accent"><div class="label">Выручка, ₸</div><div class="value">{{ agg.total|floatformat:"0g" }}</div></div>
+  <div class="tile"><div class="label">Чеков · средний чек</div><div class="value">{{ agg.n }} · <span class="gold">{{ avg|floatformat:"0g" }}</span></div></div>
+  <div class="tile"><div class="label">Пациентов (из них новых)</div><div class="value">{{ appt_stats.patients }} <span class="muted" style="font-size:18px">({{ appt_stats.new_patients }})</span></div></div>
+  <div class="tile"><div class="label">Записей · не пришли</div><div class="value">{{ appt_stats.total }} · <span style="color:var(--bad)">{{ appt_stats.no_show }}</span></div></div>
+</div>
+
+<div class="card mb">
+  <h2>Выручка по дням, ₸</h2>
+  <div style="height:280px"><canvas id="byDay"></canvas></div>
+</div>
+
+<div class="grid grid-2 mb">
+  <div class="card"><h2>По способам оплаты, ₸</h2><div style="height:220px"><canvas id="byMethod"></canvas></div></div>
+  <div class="card"><h2>По врачам, ₸</h2><div style="height:220px"><canvas id="byDoctor"></canvas></div></div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Топ услуг и товаров</h2>
+    <table class="list">
+      <thead><tr><th>Позиция</th><th class="right">Кол-во</th><th class="right">Сумма, ₸</th></tr></thead>
+      <tbody>{% for r in by_service %}<tr><td>{{ r.name }}</td><td class="right">{{ r.q }}</td><td class="right">{{ r.s|floatformat:"0g" }}</td></tr>{% empty %}<tr><td colspan="3" class="muted">Нет данных.</td></tr>{% endfor %}</tbody>
+    </table>
+    <p class="muted small">Суммы по позициям до скидки.</p>
+  </div>
+  <div class="card">
+    <h2>По врачам</h2>
+    <table class="list">
+      <thead><tr><th>Врач</th><th class="right">Чеков</th><th class="right">Выручка, ₸</th></tr></thead>
+      <tbody>{% for r in by_doctor %}<tr><td>{{ r.doctor__full_name|default:"Без врача" }}</td><td class="right">{{ r.n }}</td><td class="right">{{ r.s|floatformat:"0g" }}</td></tr>{% empty %}<tr><td colspan="3" class="muted">Нет данных.</td></tr>{% endfor %}</tbody>
+    </table>
+    {% if refunds.n %}<p class="muted small">Возвратов: {{ refunds.n }} на {{ refunds.s|floatformat:"0g" }} ₸ (в выручку не входят).</p>{% endif %}
+  </div>
+</div>
+{{ chart|json_script:"chart-data" }}
+{% endblock %}
+
+{% block scripts %}
+<script src="{% static 'clinic/chart.umd.min.js' %}"></script>
+<script>
+(function () {
+  const d = JSON.parse(document.getElementById('chart-data').textContent);
+  const teal = '#1b6a8a', gold = '#b8862e', grid = '#ece9e3';
+  const money = v => Math.round(v).toLocaleString('ru-RU');
+  Chart.defaults.font.family = '"Segoe UI", system-ui, sans-serif';
+  Chart.defaults.color = '#66717a';
+  const common = {
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ' ' + money(c.parsed.y ?? c.parsed.x) + ' ₸' } } },
+  };
+  new Chart(document.getElementById('byDay'), {
+    type: 'bar',
+    data: { labels: d.days, datasets: [{ data: d.values, backgroundColor: teal, borderRadius: 6, maxBarThickness: 28 }] },
+    options: { ...common, scales: { x: { grid: { display: false } }, y: { grid: { color: grid }, ticks: { callback: money } } } },
+  });
+  const hbar = (id, labels, values, color) => new Chart(document.getElementById(id), {
+    type: 'bar',
+    data: { labels: labels, datasets: [{ data: values, backgroundColor: color, borderRadius: 6, maxBarThickness: 22 }] },
+    options: { ...common, indexAxis: 'y', scales: { x: { grid: { color: grid }, ticks: { callback: money, maxTicksLimit: 5, maxRotation: 0 } }, y: { grid: { display: false } } } },
+  });
+  hbar('byMethod', d.methods, d.method_values, gold);
+  hbar('byDoctor', d.doctors, d.doctor_values, teal);
+})();
+</script>
+{% endblock %}

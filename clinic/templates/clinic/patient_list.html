@@ -1,0 +1,29 @@
+{% extends "clinic/base.html" %}
+{% block title %}Пациенты — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <h1>Пациенты</h1>
+  <div class="spacer"></div>
+  <form method="get" style="width:360px"><input type="search" name="q" value="{{ q }}" placeholder="Фамилия, телефон или ИИН" autofocus></form>
+  <a class="btn primary" href="{% url 'patient_new' %}">+ Новый пациент</a>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>ФИО</th><th>Дата рождения</th><th>ИИН</th><th>Телефон</th><th>Визитов</th><th></th></tr></thead>
+    <tbody>
+    {% for p in patients %}
+      <tr>
+        <td><a href="{{ p.get_absolute_url }}"><b>{{ p.full_name }}</b></a>{% if p.benefit %} <span class="badge gold">{{ p.get_benefit_display }}</span>{% endif %}</td>
+        <td class="nowrap">{{ p.birth_date|date:"d.m.Y"|default:"—" }}</td>
+        <td>{{ p.iin|default:"—" }}</td>
+        <td class="nowrap">{{ p.phone|default:"—" }}</td>
+        <td>{{ p.visits }}</td>
+        <td class="right nowrap"><a class="btn sm" href="{% url 'appointment_new' %}?patient={{ p.pk }}">Записать</a></td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6" class="muted">{% if q %}Никого не нашли по запросу «{{ q }}».{% else %}Пациентов пока нет.{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

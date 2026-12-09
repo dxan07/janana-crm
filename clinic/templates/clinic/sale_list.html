@@ -1,0 +1,37 @@
+{% extends "clinic/base.html" %}
+{% block title %}Касса — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Касса</h1><div class="muted">{{ day|date:"l, j E Y" }}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="?date={{ prev|date:'Y-m-d' }}">←</a>
+  <a class="btn" href="?">Сегодня</a>
+  <a class="btn" href="?date={{ next|date:'Y-m-d' }}">→</a>
+  <form method="get"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}" onchange="this.form.submit()" style="width:160px"></form>
+  <a class="btn primary" href="{% url 'sale_new' %}">+ Новый чек</a>
+</div>
+<div class="grid grid-4 mb">
+  <div class="tile accent"><div class="label">Итого за день, ₸</div><div class="value">{{ totals.total|floatformat:"0g" }}</div><div class="small" style="opacity:.8">чеков: {{ count }}</div></div>
+  <div class="tile"><div class="label">Наличные, ₸</div><div class="value">{{ totals.cash|floatformat:"0g" }}</div></div>
+  <div class="tile"><div class="label">Kaspi, ₸</div><div class="value">{{ totals.kaspi|floatformat:"0g" }}</div></div>
+  <div class="tile"><div class="label">Карта + перевод, ₸</div><div class="value">{{ totals.card|add:totals.bank|floatformat:"0g" }}</div></div>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>№</th><th>Время</th><th>Пациент</th><th>Позиции</th><th>Способ</th><th class="right">Сумма, ₸</th><th>Кассир</th></tr></thead>
+    <tbody>
+    {% for s in sales %}
+      <tr>
+        <td><a href="{% url 'sale_detail' s.pk %}">№{{ s.pk }}</a></td>
+        <td>{{ s.created_at|time:"H:i" }}</td>
+        <td>{{ s.patient.full_name|default:"—" }}</td>
+        <td class="small">{% for i in s.items.all %}{{ i.name }}{% if i.quantity > 1 %} ×{{ i.quantity }}{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+        <td>{{ s.get_method_display }}</td>
+        <td class="right nowrap"><b>{{ s.total|floatformat:"0g" }}</b>{% if s.discount_percent or s.discount_amount %}<br><span class="muted small">скидка</span>{% endif %}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}</td>
+        <td class="muted small">{{ s.created_by.username }}</td>
+      </tr>
+    {% empty %}<tr><td colspan="7" class="muted">Чеков за этот день нет.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

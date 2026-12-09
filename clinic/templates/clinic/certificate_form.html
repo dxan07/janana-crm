@@ -1,0 +1,30 @@
+{% extends "clinic/base.html" %}
+{% block title %}Справка — {{ patient }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Справка</h1><div class="muted">{{ patient.full_name }}{% if patient.birth_date %}, {{ patient.birth_date|date:"d.m.Y" }}{% endif %}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{{ patient.get_absolute_url }}">← Карточка</a>
+</div>
+<div class="card mb">
+  <label>Вид справки</label>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    {% for t in templates %}
+      <a class="btn sm {% if tpl and t.pk == tpl.pk %}primary{% endif %}" href="?template={{ t.pk }}{% if appt %}&appointment={{ appt.pk }}{% endif %}">{{ t.name }}</a>
+    {% empty %}<span class="muted">Шаблонов нет — добавьте в Настройки → Шаблоны справок.</span>{% endfor %}
+  </div>
+</div>
+<form method="post" class="card" style="max-width:900px">{% csrf_token %}
+  {{ form.template.as_hidden }}
+  <div class="form-grid">
+    {% with f=form.doctor %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.issue_date %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.title full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.diagnosis full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.recommendations full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.body full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+  </div>
+  <p class="muted small">Слова в фигурных скобках ({ФИО}, {диагноз}, {врач}…) заменятся данными пациента и полями выше. Текст можно поправить вручную. Постоянно изменить шаблон можно в Настройках → Шаблоны справок.</p>
+  <button class="btn primary" type="submit">Сохранить и распечатать</button>
+</form>
+{% endblock %}
