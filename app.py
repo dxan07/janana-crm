@@ -182,9 +182,13 @@ def main():
             webbrowser.open(url)
         return
 
-    host = "0.0.0.0" if args.lan else "127.0.0.1"
     if args.lan:
-        os.environ["JANANA_ALLOWED_HOSTS"] = "*"
+        # Без HTTPS пароли и данные пациентов шли бы по Wi-Fi открытым текстом,
+        # а ALLOWED_HOSTS="*" снимает защиту от DNS-rebinding. Включим вместе с HTTPS.
+        print("Сетевой режим (--lan) отключён до появления HTTPS: данные пациентов нельзя "
+              "передавать по сети открытым текстом.")
+        sys.exit(2)
+    host = "127.0.0.1"
     if not _port_free(host, args.port):
         print(f"Порт {args.port} занят другой программой. Запустите с --port 8766.")
         sys.exit(1)

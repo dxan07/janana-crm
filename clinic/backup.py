@@ -60,6 +60,10 @@ def make_backup(reason: str = "manual") -> list[Path]:
         extra = ClinicSettings.load().backup_extra_dir.strip()
     except Exception:  # таблицы ещё нет (первый запуск)
         extra = ""
+    if extra.startswith(("\\\\", "//")):
+        # Сетевые папки (\\сервер\папка) запрещены: копия базы с паролями и ПД ушла бы с компьютера.
+        logger.warning("Доп. папка для бэкапа — сетевая, пропускаем: %s", extra)
+        extra = ""
     if extra:
         extra_dir = Path(extra)
         if extra_dir.anchor and Path(extra_dir.anchor).exists():

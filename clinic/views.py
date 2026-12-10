@@ -8,7 +8,8 @@ from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import Group
 from django.db import transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -17,9 +18,10 @@ from django.views.decorators.http import require_POST
 from . import backup
 from .forms import (AppointmentForm, CertificateForm, CourseForm, FirstAdminForm, PatientForm,
                     QuickPatientForm)
-from .models import (Appointment, AuditLog, Certificate, CertificateTemplate, ClinicSettings,
-                     Course, Doctor, Patient, Refund, Sale, SaleItem, Service, log)
-from .roles import GROUP_DIRECTOR, GROUP_RECEPTION, director_required
+from .models import (Appointment, AppointmentItem, AuditLog, CashShift, Certificate,
+                     CertificateTemplate, ClinicSettings, Course, DebtPayment, Doctor, Patient, Refund,
+                     Sale, SaleItem, Service, StockMove, log)
+from .roles import GROUP_DIRECTOR, GROUP_RECEPTION, director_required, is_director
 
 
 def _parse_date(value, default=None):
@@ -39,6 +41,102 @@ def _subtract_refunds(totals, refunds):
         if r["method"] in totals:
             totals[r["method"]] -= r["s"]
     return totals
+
+
+def _add_debt_payments(totals, payments):
+    """Доплаты долгов — живые деньги в день доплаты: добавляем к сумме по способу оплаты.
+
+    Итог (выручка) не меняется: услуга уже посчитана в чеке, когда её оказали.
+    """
+    totals["debt_paid"] = 0
+    for r in payments.values("method").annotate(s=Sum("amount")):
+        totals["debt_paid"] += r["s"]
+        if r["method"] in totals:
+            totals[r["method"]] += r["s"]
+    return totals
+
+
+def _parse_items(post):
+    """Строки «услуга — цена — кол-во» из формы записи или чека.
+
+    item_save — скрытое поле «1», если у строки отмечено «сохранить в прайс».
+    """
+    services = post.getlist("item_service")
+    names = post.getlist("item_name")
+    prices = post.getlist("item_price")
+    qtys = post.getlist("item_qty")
+    saves = post.getlist("item_save")
+    rows = []
+    for i, name in enumerate(names):
+        name = name.strip()[:255]
+        price = max(_money(prices[i] if i < len(prices) else 0), Decimal(0))
+        try:
+            qty = min(max(int(qtys[i]), 1), 1000) if i < len(qtys) and qtys[i] else 1
+        except ValueError:
+            qty = 1
+        sid = services[i] if i < len(services) else ""
+        svc = Service.objects.filter(pk=sid).first() if sid.isdigit() else None
+        if not name and svc:
+            name = svc.name
+        if name:
+            rows.append({"service": svc, "name": name, "price": price, "qty": qty,
+                         "save": i < len(saves) and saves[i] == "1"})
+    return rows
+
+
+def _apply_price_saves(user, rows):
+    """Галочки «в прайс» из записи. Прайс меняет только тот, у кого есть на это права."""
+    for r in rows:
+        if not r["save"]:
+            continue
+        svc = r["service"]
+        if svc and svc.price != r["price"] and user.has_perm("clinic.change_service"):
+            old = svc.price
+            svc.price = r["price"]
+            svc.save(update_fields=["price"])
+            log(user, "Прайс: цена изменена из записи", f"{svc.name}: {old} → {svc.price} ₸")
+        elif not svc and user.has_perm("clinic.add_service"):
+            r["service"] = Service.objects.create(name=r["name"], price=r["price"],
+                                                  category="Добавлено из записи")
+            log(user, "Прайс: добавлена услуга из записи", f"{r['name']} — {r['price']} ₸")
+
+
+def _items_json(rows):
+    return [{"service": r["service"].pk if r["service"] else "", "name": r["name"],
+             "price": str(r["price"]), "qty": r["qty"], "save": bool(r.get("save"))} for r in rows]
+
+
+def _xl(value):
+    """Текст для Excel: «=…», «+…», «-…», «@…» Excel выполнил бы как формулу (CSV/формульная инъекция)."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def _fmt(amount) -> str:
+    return f"{amount:,.0f}".replace(",", " ")
+
+
+def _stock_out_for_sale(user, sale):
+    """Списать со склада товары из чека. Возвращает [(товар, остаток)], которые заканчиваются."""
+    low = []
+    for item in sale.items.select_related("service"):
+        svc = item.service
+        if svc and svc.track_stock:
+            StockMove.objects.create(service=svc, quantity=-item.quantity, kind=StockMove.KIND_SALE,
+                                     sale=sale, created_by=user)
+            left = svc.stock
+            if left <= svc.min_stock:
+                low.append((svc, left))
+    return low
+
+
+def _stock_return_for_sale(user, sale):
+    """Полный возврат чека: проданные товары возвращаются на склад."""
+    for move in sale.stock_moves.filter(kind=StockMove.KIND_SALE):
+        StockMove.objects.create(service_id=move.service_id, quantity=-move.quantity,
+                                 kind=StockMove.KIND_RETURN, sale=sale, created_by=user,
+                                 comment=f"Возврат чека №{sale.pk}")
 
 
 def _money(value) -> Decimal:
@@ -77,7 +175,10 @@ def schedule(request):
     day = _parse_date(request.GET.get("date"))
     cfg = ClinicSettings.load()
     slot = max(cfg.slot_min, 5)
-    doctors = list(Doctor.objects.filter(is_active=True))
+    doctors = list(Doctor.objects.filter(is_active=True).prefetch_related("work_days", "absences"))
+    for d in doctors:
+        d.day_hours = d.hours_on(day)
+        d.day_absence = d.absence_on(day)
 
     # Сетка начинается с ближайшего шага до начала дня (07:50 → 07:30).
     start_m = (cfg.work_start.hour * 60 + cfg.work_start.minute) // slot * slot
@@ -105,7 +206,8 @@ def schedule(request):
         if a.course_id and a.course.is_paid:
             paid = True  # сеанс оплачен вместе с курсом
         blocks.append({"a": a, "col": doctor_index[a.doctor_id] + 2, "row": row + 2, "span": span,
-                       "paid": paid,
+                       "paid": paid, "movable": a.status in (Appointment.STATUS_BOOKED,
+                                                             Appointment.STATUS_CONFIRMED),
                        "course_label": (f"курс {a.course_number}/{a.course.sessions_total}"
                                         if a.course_id and a.course_number else "")})
 
@@ -119,7 +221,12 @@ def schedule(request):
                                                              Appointment.STATUS_DONE)
                       and not b["paid"]),
     }
-    cells = [{"row": r + 2, "col": c + 2, "time": slots[r], "doctor": d}
+    def is_off(d, t):
+        if d.day_hours is None:
+            return True
+        return not (d.day_hours[0] <= t < d.day_hours[1])
+
+    cells = [{"row": r + 2, "col": c + 2, "time": slots[r], "doctor": d, "off": is_off(d, slots[r])}
              for r in range(n_rows) for c, d in enumerate(doctors)]
     return render(request, "clinic/schedule.html", {
         "day": day, "prev": day - datetime.timedelta(days=1), "next": day + datetime.timedelta(days=1),
@@ -149,6 +256,11 @@ def appointment_form(request, pk=None):
             initial["duration_min"] = course.service.duration_min
     form = AppointmentForm(request.POST or None, instance=instance, initial=initial)
     quick = QuickPatientForm(request.POST or None)
+    # После оплаты позиции записи не меняем — иначе запись и чек разойдутся.
+    items_locked = bool(instance and instance.sales.filter(status=Sale.STATUS_PAID).exists())
+    rows = _parse_items(request.POST) if request.method == "POST" and not items_locked else None
+    if items_locked and request.method == "POST":
+        rows = _initial_appt_rows(instance, None)
     if request.method == "POST" and form.is_valid() and quick.is_valid():
         patient = form.cleaned_data.get("patient")
         if not patient and form.cleaned_data.get("course"):
@@ -159,16 +271,36 @@ def appointment_form(request, pk=None):
         if not patient:
             form.add_error(None, "Выберите пациента в поиске или заполните «Новый пациент».")
         else:
-            appt = form.save(commit=False)
-            appt.patient = patient
-            if not pk:
-                appt.created_by = request.user
-                if appt.service and not request.POST.get("duration_min"):
-                    appt.duration_min = appt.service.duration_min
-            appt.save()
-            log(request.user, "Запись изменена" if pk else "Новая запись", str(appt))
+            with transaction.atomic():
+                if not items_locked:
+                    _apply_price_saves(request.user, rows)
+                appt = form.save(commit=False)
+                appt.patient = patient
+                if not appt.service:
+                    # Основная услуга — первая из прайса среди позиций.
+                    appt.service = next((r["service"] for r in rows if r["service"]), None)
+                if not pk:
+                    appt.created_by = request.user
+                    if appt.service and not request.POST.get("duration_min"):
+                        appt.duration_min = appt.service.duration_min
+                appt.save()
+                if not items_locked:
+                    appt.items.all().delete()
+                    for r in rows:
+                        AppointmentItem.objects.create(appointment=appt, service=r["service"], name=r["name"],
+                                                       price=r["price"], quantity=r["qty"])
+            details = str(appt)
+            if rows:
+                details += "; " + ", ".join(f"{r['name']} {r['price']} ₸" + (f" × {r['qty']}" if r["qty"] > 1 else "")
+                                            for r in rows)
+            manual = [r["name"] for r in rows if not r["service"] or r["service"].price != r["price"]]
+            if manual:
+                details += "; цена вручную: " + ", ".join(manual)
+            log(request.user, "Запись изменена" if pk else "Новая запись", details)
             messages.success(request, "Запись сохранена.")
             return redirect(f"/?date={appt.date.isoformat()}")
+    if rows is None:
+        rows = _initial_appt_rows(instance, course)
     patient = None
     pid = (form["patient"].value() or "")
     if str(pid).isdigit():
@@ -188,8 +320,113 @@ def appointment_form(request, pk=None):
     return render(request, "clinic/appointment_form.html", {
         "form": form, "quick": quick, "instance": instance, "patient": patient, "course": course,
         "patient_courses": patient_courses, "hint_qs": hint_qs,
-        "services_json": {s.pk: s.duration_min for s in Service.objects.filter(is_active=True)},
+        "services": Service.objects.filter(is_active=True).order_by("kind", "category", "code", "name"),
+        "services_json": {s.pk: {"d": s.duration_min, "p": str(s.price), "n": s.name}
+                          for s in Service.objects.filter(is_active=True)},
+        "items_json": _items_json(rows),
+        "can_change_price": request.user.has_perm("clinic.change_service"),
+        "can_add_service": request.user.has_perm("clinic.add_service"),
+        "outside_hours": form.outside_hours,
+        "items_locked": items_locked,
     })
+
+
+def _initial_appt_rows(instance, course):
+    """Позиции, которые форма записи покажет сразу."""
+    if instance:
+        rows = [{"service": i.service, "name": i.name, "price": i.price, "qty": i.quantity}
+                for i in instance.items.select_related("service")]
+        if rows or not instance.service:
+            return rows
+        svc = instance.service  # старые записи без позиций
+        price = instance.course.price if instance.course_id else svc.price
+        return [{"service": svc, "name": svc.name, "price": price, "qty": 1}]
+    if course and course.service:
+        return [{"service": course.service, "name": course.service.name, "price": course.price, "qty": 1}]
+    return []
+
+
+def whatsapp_phone(phone):
+    """Казахстанский номер в формате wa.me: 77011234567. Пусто — номер не распознан."""
+    digits = "".join(c for c in phone or "" if c.isdigit())
+    if len(digits) == 11 and digits[0] == "8":
+        digits = "7" + digits[1:]
+    elif len(digits) == 10:
+        digits = "7" + digits
+    return digits if len(digits) == 11 and digits[0] == "7" else ""
+
+
+def reminder_message(appt, cfg):
+    values = {"имя": appt.patient.first_name, "ФИО": appt.patient.full_name,
+              "дата": appt.date.strftime("%d.%m.%Y"), "время": appt.start_time.strftime("%H:%M"),
+              "врач": appt.doctor.full_name, "клиника": cfg.name, "адрес": cfg.address,
+              "телефон_клиники": cfg.phone}
+    text = cfg.reminder_text
+    for key, val in values.items():
+        text = text.replace("{" + key + "}", val or "")
+    return text
+
+
+@login_required
+@require_POST
+def appointment_whatsapp(request, pk):
+    """Открыть WhatsApp с готовым напоминанием. Отправляет сам сотрудник — без интернет-API.
+
+    Ссылку открывает сервер (он на этом же компьютере) в браузере / WhatsApp по умолчанию,
+    чтобы окно программы не уходило со страницы.
+    """
+    import webbrowser
+
+    appt = get_object_or_404(Appointment.objects.select_related("patient", "doctor"), pk=pk)
+    phone = whatsapp_phone(appt.patient.phone)
+    if not phone:
+        messages.error(request, "У пациента нет телефона в формате +7 7XX XXX XX XX.")
+    else:
+        url = f"https://wa.me/{phone}?" + urlencode({"text": reminder_message(appt, ClinicSettings.load())})
+        webbrowser.open(url)
+        log(request.user, "Напоминание в WhatsApp", str(appt))
+        messages.success(request, "WhatsApp открыт с текстом напоминания — проверьте и отправьте.")
+    return redirect("appointment_edit", pk=pk)
+
+
+@login_required
+def schedule_print(request):
+    """Лист приёмов на день по врачам — для печати."""
+    day = _parse_date(request.GET.get("date"))
+    appts = (Appointment.objects.filter(date=day).exclude(status=Appointment.STATUS_CANCELLED)
+             .select_related("patient", "doctor", "service", "course").prefetch_related("items")
+             .order_by("doctor__sort_order", "doctor__full_name", "start_time"))
+    doctor_id = request.GET.get("doctor")
+    if doctor_id and doctor_id.isdigit():
+        appts = appts.filter(doctor_id=doctor_id)
+    groups = {}
+    for a in appts:
+        groups.setdefault(a.doctor, []).append(a)
+    return render(request, "clinic/schedule_print.html", {
+        "day": day, "groups": list(groups.items()), "clinic": ClinicSettings.load()})
+
+
+@login_required
+@require_POST
+def appointment_move(request, pk):
+    """Перенос записи перетаскиванием в расписании. Те же проверки, что и в форме."""
+    appt = get_object_or_404(Appointment, pk=pk)
+    if appt.status not in (Appointment.STATUS_BOOKED, Appointment.STATUS_CONFIRMED):
+        return JsonResponse({"ok": False, "error": "Переносить можно только записи «Записан» и «Подтвердил»."})
+    data = {"patient": appt.patient_id, "doctor": request.POST.get("doctor"),
+            "service": appt.service_id or "", "date": request.POST.get("date"),
+            "start_time": request.POST.get("time"), "duration_min": appt.duration_min,
+            "status": appt.status, "source": appt.source, "note": appt.note,
+            "course": appt.course_id or "", "outside_ok": request.POST.get("force") == "1"}
+    old = str(appt)
+    form = AppointmentForm(data, instance=appt)
+    if not form.is_valid():
+        errors = [e for errs in form.errors.values() for e in errs]
+        return JsonResponse({"ok": False, "error": " ".join(errors), "outside": form.outside_hours})
+    form.save()
+    log(request.user, "Запись перенесена", f"{old} → {appt.date:%d.%m.%Y} {appt.start_time:%H:%M}, "
+                                           f"{appt.doctor.short_name}")
+    return JsonResponse({"ok": True})
 
 
 @login_required
@@ -209,7 +446,8 @@ def appointment_status(request, pk):
         appt.save(update_fields=["status"])
         log(request.user, "Статус записи", f"{appt}: {old} → {appt.get_status_display()}")
     nxt = request.POST.get("next") or f"/?date={appt.date.isoformat()}"
-    return redirect(nxt if nxt.startswith("/") else "/")
+    # «//чужой-сайт» тоже начинается с «/» — проверяем по-настоящему.
+    return redirect(nxt if _safe_next(request, nxt) else "/")
 
 
 # ---------------------------------------------------------------- пациенты
@@ -236,7 +474,7 @@ def patient_search(request):
         qs = qs.filter(search__contains=token.lstrip("+"))
     results = [{"id": p.pk, "name": p.full_name, "phone": p.phone, "iin": p.iin,
                 "birth": p.birth_date.strftime("%d.%m.%Y") if p.birth_date else "",
-                "benefit": p.benefit}
+                "benefit": p.benefit, "alerts": p.alerts}
                for p in qs[:15]]
     return JsonResponse({"results": results})
 
@@ -262,6 +500,8 @@ def patient_detail(request, pk):
         "sales": p.sales.prefetch_related("items", "refunds").order_by("-created_at")[:100],
         "certificates": p.certificates.select_related("doctor")[:100],
         "courses": p.courses.select_related("sale", "doctor"),
+        "debt": sum((s.debt_left for s in p.sales.filter(status=Sale.STATUS_PAID, debt_amount__gt=0)),
+                    Decimal(0)),
     })
 
 
@@ -342,11 +582,11 @@ def course_close(request, pk):
                   f"отменено записей: {n_cancelled}. Причина: {reason}"
         if amount:
             sale = course.sale
-            if amount == sale.total and not sale.refunds.exists():
-                # Вернули всё — это обычный полный возврат чека.
-                sale.status = Sale.STATUS_REFUNDED
-                sale.refund_reason = f"Закрытие курса: {reason}"[:255]
-                sale.save(update_fields=["status", "refund_reason"])
+            if (amount == sale.total and not sale.refunds.exists() and not sale.debt_amount
+                    and method == sale.method):
+                # Вернули всё тем же способом — это обычный полный возврат чека.
+                # Иначе — запись Refund: касса смены увидит реальный способ выдачи денег.
+                _mark_refunded(request.user, sale, f"Закрытие курса: {reason}")
             else:
                 Refund.objects.create(sale=sale, amount=amount, method=method, created_by=request.user,
                                       reason=f"Закрытие курса: {reason}"[:255])
@@ -379,24 +619,7 @@ def sale_new(request):
 
     errors = []
     if request.method == "POST":
-        services = request.POST.getlist("item_service")
-        names = request.POST.getlist("item_name")
-        prices = request.POST.getlist("item_price")
-        qtys = request.POST.getlist("item_qty")
-        rows = []
-        for i, name in enumerate(names):
-            name = name.strip()
-            price = _money(prices[i] if i < len(prices) else 0)
-            try:
-                qty = max(int(qtys[i]), 1) if i < len(qtys) and qtys[i] else 1
-            except ValueError:
-                qty = 1
-            sid = services[i] if i < len(services) else ""
-            svc = Service.objects.filter(pk=sid).first() if sid.isdigit() else None
-            if not name and svc:
-                name = svc.name
-            if name:
-                rows.append((svc, name, price, qty))
+        rows = [(r["service"], r["name"], r["price"], r["qty"]) for r in _parse_items(request.POST)]
         if not rows:
             errors.append("Добавьте хотя бы одну позицию.")
         pid = request.POST.get("patient")
@@ -425,13 +648,28 @@ def sale_new(request):
                 for svc, name, price, qty in rows:
                     SaleItem.objects.create(sale=sale, service=svc, name=name, price=price, quantity=qty)
                 sale.recalc()
-                if method == "mixed":
-                    paid = sale.paid_cash + sale.paid_kaspi + sale.paid_card + sale.paid_bank
-                    if paid != sale.total:
-                        errors.append(f"Сумма по способам ({paid} ₸) не равна итогу ({sale.total} ₸).")
-                        transaction.set_rollback(True)
+                # «Оплачено сейчас» меньше итога — остаток в долг.
+                paid_now_raw = (request.POST.get("paid_now") or "").strip()
+                if request.POST.get("partial") == "1" and paid_now_raw:
+                    paid_now = _money(paid_now_raw)
+                    if paid_now < sale.total:
+                        if not patient:
+                            errors.append("В долг можно оформить только на пациента — выберите пациента.")
+                        if course:
+                            # Курс в долг усложнил бы закрытие курса и возврат — оплачивается целиком.
+                            errors.append("Курс оплачивается полностью, без долга.")
+                        sale.debt_amount = sale.total - max(paid_now, Decimal(0))
+                        sale.recalc()
+                if method == "mixed" and not errors:
+                    paid = sale.received_now
+                    expected = sale.total - sale.debt_amount
+                    if paid != expected:
+                        errors.append(f"Сумма по способам ({paid} ₸) не равна итогу к оплате ({expected} ₸).")
+                if errors:
+                    transaction.set_rollback(True)
                 if not errors:
                     sale.save()
+                    low_stock = _stock_out_for_sale(request.user, sale)
                     if appt and appt.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CONFIRMED,
                                                 Appointment.STATUS_ARRIVED):
                         appt.status = Appointment.STATUS_DONE
@@ -447,8 +685,15 @@ def sale_new(request):
                         course.sale = sale
                         course.save(update_fields=["sale"])
                         details += f"; оплата курса «{course.name}» × {course.sessions_total}"
+                    if sale.debt_amount:
+                        details += f"; в долг {sale.debt_amount} ₸"
                     log(request.user, "Оплата", details)
-                    messages.success(request, f"Чек №{sale.pk} на {sale.total:,.0f} ₸ сохранён.".replace(",", " "))
+                    msg = f"Чек №{sale.pk} на {_fmt(sale.total)} ₸ сохранён."
+                    if sale.debt_amount:
+                        msg += f" Долг пациента: {_fmt(sale.debt_amount)} ₸."
+                    messages.success(request, msg)
+                    for svc, left in low_stock:
+                        messages.warning(request, f"На складе заканчивается «{svc.name}»: осталось {left}.")
                     return redirect("sale_detail", pk=sale.pk)
 
     initial_items = []
@@ -459,13 +704,18 @@ def sale_new(request):
                               "price": course.price, "qty": course.sessions_total})
         default_discount = course.discount_percent
     elif appt_course and appt_course.is_paid:
-        pass  # сеанс уже оплачен в курсе — шаблон предупредит
-    elif appt and appt.service:
-        initial_items.append({"service": appt.service.pk, "name": appt.service.name,
-                              "price": appt.service.price, "qty": 1})
+        # Сам сеанс оплачен в курсе. Платят только за дополнительное (товар, другая услуга).
+        extra = _initial_appt_rows(appt, None)
+        for i, r in enumerate(extra):
+            if r["service"] and r["service"].pk == appt_course.service_id:
+                del extra[i]
+                break
+        initial_items = _items_json(extra)
+    elif appt:
+        # Позиции и цены, указанные в записи (для старых записей — её услуга).
+        initial_items = _items_json(_initial_appt_rows(appt, None))
         if appt_course:
-            # Курс с оплатой за визит: та же услуга по цене курса со скидкой.
-            initial_items[0]["price"] = appt_course.price
+            # Курс с оплатой за визит: скидка курса.
             default_discount = appt_course.discount_percent
     return render(request, "clinic/sale_form.html", {
         "appt": appt, "patient": patient, "errors": errors, "course": course, "appt_course": appt_course,
@@ -487,7 +737,9 @@ def sale_list(request):
                             card=Sum("paid_card"), bank=Sum("paid_bank"))
     totals = {k: v or 0 for k, v in totals.items()}
     _subtract_refunds(totals, Refund.objects.filter(sale__in=paid))
-    sales = sales.prefetch_related("refunds")
+    _add_debt_payments(totals, DebtPayment.objects.filter(created_at__date=day))
+    totals["debt_given"] = paid.aggregate(s=Sum("debt_amount"))["s"] or 0
+    sales = sales.prefetch_related("refunds", "debt_payments")
     return render(request, "clinic/sale_list.html", {
         "day": day, "sales": sales, "totals": totals, "count": paid.count(),
         # Деньги, которые вернули из кассы в этот день (в т.ч. по старым чекам).
@@ -503,6 +755,8 @@ def sale_detail(request, pk):
         "sale": sale, "clinic": ClinicSettings.load(),
         "course": Course.objects.filter(sale=sale).first(),
         "refunds": list(sale.refunds.all()),
+        "debt_payments": list(sale.debt_payments.all().order_by("created_at")),
+        "debt_methods": DebtPayment.METHOD_CHOICES,
     })
 
 
@@ -518,15 +772,174 @@ def sale_refund(request, pk):
     if sale.refunds.exists():
         messages.error(request, "По чеку уже был частичный возврат — полный возврат не оформить.")
         return redirect("sale_detail", pk=pk)
+    if sale.debt_payments.exists():
+        messages.error(request, "По чеку уже были доплаты долга — полный возврат не оформить, обратитесь к директору.")
+        return redirect("sale_detail", pk=pk)
     if not reason:
         messages.error(request, "Укажите причину возврата.")
     elif sale.status == Sale.STATUS_PAID:
-        sale.status = Sale.STATUS_REFUNDED
-        sale.refund_reason = reason[:255]
-        sale.save(update_fields=["status", "refund_reason"])
-        log(request.user, "Возврат", f"Чек №{sale.pk}, {sale.total} ₸. Причина: {reason}")
+        with transaction.atomic():
+            _mark_refunded(request.user, sale, reason)
+        log(request.user, "Возврат", f"Чек №{sale.pk}, {sale.total} ₸ (выдано {sale.received_now} ₸). "
+                                     f"Причина: {reason}")
         messages.success(request, f"Чек №{sale.pk} отмечен как возврат.")
     return redirect("sale_detail", pk=pk)
+
+
+def _mark_refunded(user, sale, reason):
+    """Полный возврат чека: статус, дата возврата, товары обратно на склад."""
+    sale.status = Sale.STATUS_REFUNDED
+    sale.refund_reason = reason[:255]
+    sale.refunded_at = timezone.now()
+    sale.save(update_fields=["status", "refund_reason", "refunded_at"])
+    _stock_return_for_sale(user, sale)
+
+
+@login_required
+@require_POST
+def debt_pay(request, pk):
+    """Доплата долга по чеку."""
+    sale = get_object_or_404(Sale, pk=pk)
+    method = request.POST.get("method", "cash")
+    if method not in dict(DebtPayment.METHOD_CHOICES):
+        method = "cash"
+    # SQLite с transaction_mode=IMMEDIATE берёт блокировку записи в начале atomic():
+    # вторая такая же транзакция (двойной клик) ждёт первую и уже видит её доплату.
+    with transaction.atomic():
+        left = sale.debt_left
+        amount = min(_money(request.POST.get("amount")), left)
+        if amount > 0:
+            DebtPayment.objects.create(sale=sale, amount=amount, method=method, created_by=request.user)
+    if amount <= 0:
+        messages.error(request, "Долга по чеку нет или сумма не указана.")
+    else:
+        log(request.user, "Доплата долга", f"Чек №{sale.pk}: {amount} ₸ ({dict(DebtPayment.METHOD_CHOICES)[method]}), "
+                                            f"осталось {left - amount} ₸")
+        messages.success(request, f"Доплата {_fmt(amount)} ₸ принята." +
+                         (f" Осталось {_fmt(left - amount)} ₸." if left - amount else " Долг погашен."))
+    nxt = request.POST.get("next") or ""
+    return redirect(nxt if _safe_next(request, nxt) else f"/cash/{sale.pk}/")
+
+
+def _safe_next(request, url):
+    """Только ссылки внутри программы (защита от перехода на чужой сайт)."""
+    from django.utils.http import url_has_allowed_host_and_scheme
+    return bool(url) and url_has_allowed_host_and_scheme(url, allowed_hosts={request.get_host()},
+                                                         require_https=False) and url.startswith("/")
+
+
+@login_required
+def debt_list(request):
+    """Пациенты с непогашенными долгами."""
+    sales = (Sale.objects.filter(status=Sale.STATUS_PAID, debt_amount__gt=0)
+             .select_related("patient")
+             .annotate(paid_back=Coalesce(Sum("debt_payments__amount"), Value(Decimal(0)),
+                                          output_field=DecimalField(max_digits=12, decimal_places=0)))
+             .filter(debt_amount__gt=F("paid_back")).order_by("created_at"))
+    rows = [{"sale": s, "left": s.debt_amount - s.paid_back} for s in sales]
+    return render(request, "clinic/debt_list.html", {
+        "rows": rows, "total": sum((r["left"] for r in rows), Decimal(0)),
+        "methods": DebtPayment.METHOD_CHOICES})
+
+
+# ---------------------------------------------------------------- склад
+
+@login_required
+def stock(request):
+    items = (Service.objects.filter(track_stock=True)
+             .annotate(left=Coalesce(Sum("stock_moves__quantity"), 0)).order_by("category", "name"))
+    if request.method == "POST":
+        svc = Service.objects.filter(pk=request.POST.get("service"), track_stock=True).first()
+        kind = request.POST.get("kind")
+        try:
+            qty = int(request.POST.get("quantity") or 0)
+        except ValueError:
+            qty = 0
+        comment = request.POST.get("comment", "").strip()[:255]
+        if not svc or kind not in (StockMove.KIND_IN, StockMove.KIND_WRITEOFF, StockMove.KIND_ADJUST):
+            messages.error(request, "Выберите товар и действие.")
+        elif kind == StockMove.KIND_ADJUST:
+            # Инвентаризация: вписываем фактический остаток, программа считает разницу.
+            if not is_director(request.user):
+                messages.error(request, "Инвентаризацию проводит директор.")
+            elif qty < 0:
+                messages.error(request, "Остаток не может быть отрицательным.")
+            else:
+                diff = qty - svc.stock
+                if diff:
+                    StockMove.objects.create(service=svc, quantity=diff, kind=kind, comment=comment,
+                                             created_by=request.user)
+                log(request.user, "Склад: инвентаризация", f"{svc.name}: факт {qty}, разница {diff:+d}. {comment}")
+                messages.success(request, f"Остаток «{svc.name}»: {qty}.")
+        elif qty <= 0 or qty > 100000:
+            messages.error(request, "Укажите количество больше нуля.")
+        elif kind == StockMove.KIND_WRITEOFF and not comment:
+            messages.error(request, "Для списания укажите причину.")
+        else:
+            sign = 1 if kind == StockMove.KIND_IN else -1
+            StockMove.objects.create(service=svc, quantity=sign * qty, kind=kind, comment=comment,
+                                     created_by=request.user)
+            log(request.user, f"Склад: {dict(StockMove.KIND_CHOICES)[kind].lower()}",
+                f"{svc.name}: {sign * qty:+d}. {comment}")
+            messages.success(request, f"{dict(StockMove.KIND_CHOICES)[kind]}: {svc.name} {sign * qty:+d}.")
+        return redirect("stock")
+    return render(request, "clinic/stock.html", {
+        "items": items,
+        "moves": StockMove.objects.select_related("service", "created_by", "sale")[:100],
+        "can_settings": request.user.has_perm("clinic.change_service"),
+        "is_director": is_director(request.user),
+    })
+
+
+# ---------------------------------------------------------------- закрытие смены
+
+def _shift_numbers(day):
+    """Сколько наличных должно быть в кассе за день (без размена)."""
+    cash_in = Sale.objects.filter(created_at__date=day).aggregate(s=Sum("paid_cash"))["s"] or 0
+    debt_cash = DebtPayment.objects.filter(created_at__date=day, method="cash").aggregate(
+        s=Sum("amount"))["s"] or 0
+    # Полные возвраты: по дате возврата (старые чеки без даты — в день чека).
+    full_back = Sale.objects.filter(status=Sale.STATUS_REFUNDED).filter(
+        Q(refunded_at__date=day) | Q(refunded_at__isnull=True, created_at__date=day)
+    ).aggregate(s=Sum("paid_cash"))["s"] or 0
+    part_back = Refund.objects.filter(created_at__date=day, method="cash").aggregate(
+        s=Sum("amount"))["s"] or 0
+    other = Sale.objects.filter(created_at__date=day).aggregate(
+        kaspi=Sum("paid_kaspi"), card=Sum("paid_card"), bank=Sum("paid_bank"))
+    other = {k: v or 0 for k, v in other.items()}
+    # Доплаты долгов безналом — тоже пришли на Kaspi/терминал в этот день.
+    for r in DebtPayment.objects.filter(created_at__date=day).exclude(method="cash").values("method").annotate(
+            s=Sum("amount")):
+        other[r["method"]] = other.get(r["method"], 0) + r["s"]
+    return {"cash_in": cash_in, "debt_cash_in": debt_cash, "cash_out": full_back + part_back,
+            "net": cash_in + debt_cash - full_back - part_back, **other}
+
+
+@login_required
+def shift_close(request):
+    day = _parse_date(request.GET.get("date") or request.POST.get("date"))
+    nums = _shift_numbers(day)
+    if request.method == "POST":
+        opening = max(_money(request.POST.get("opening_cash")), Decimal(0))
+        counted_raw = (request.POST.get("counted") or "").strip()
+        if not counted_raw:
+            messages.error(request, "Впишите, сколько наличных в кассе по факту.")
+            return redirect(f"/cash/close/?date={day.isoformat()}")
+        counted = max(_money(counted_raw), Decimal(0))
+        expected = opening + nums["net"]
+        shift = CashShift.objects.create(
+            date=day, opening_cash=opening, cash_in=nums["cash_in"], debt_cash_in=nums["debt_cash_in"],
+            cash_out=nums["cash_out"], expected=expected, counted=counted, difference=counted - expected,
+            comment=request.POST.get("comment", "").strip()[:255], created_by=request.user)
+        log(request.user, "Закрытие смены", f"{day:%d.%m.%Y}: должно {expected} ₸, посчитано {counted} ₸, "
+                                            f"расхождение {shift.difference:+} ₸. {shift.comment}")
+        if shift.difference:
+            messages.warning(request, f"Смена закрыта с расхождением {_fmt(shift.difference)} ₸ — это видно в журнале.")
+        else:
+            messages.success(request, "Смена закрыта, наличные сходятся.")
+        return redirect(f"/cash/close/?date={day.isoformat()}")
+    return render(request, "clinic/shift_close.html", {
+        "day": day, "nums": nums, "shifts": CashShift.objects.filter(date=day).select_related("created_by")})
 
 
 # ---------------------------------------------------------------- справки
@@ -605,6 +1018,9 @@ def _report_data(start, end):
     # Частичные возвраты (курсы) вычитаем из выручки чека — в его дне, у его врача.
     part_refunds = Refund.objects.filter(sale__in=sales)
     _subtract_refunds(agg, part_refunds)
+    # По способам оплаты — полученные деньги: плюс доплаты долгов за период.
+    _add_debt_payments(agg, DebtPayment.objects.filter(created_at__date__gte=start, created_at__date__lte=end))
+    agg["debt_given"] = sales.aggregate(s=Sum("debt_amount"))["s"] or 0
 
     by_day = {d["created_at__date"]: d["s"] for d in
               sales.values("created_at__date").annotate(s=Sum("total"))}
@@ -641,7 +1057,9 @@ def _report_data(start, end):
         "new_patients": Patient.objects.filter(created_at__date__gte=start, created_at__date__lte=end).count(),
     }
     refunds = Sale.objects.filter(status=Sale.STATUS_REFUNDED, created_at__date__gte=start,
-                                  created_at__date__lte=end).aggregate(s=Sum("total"), n=Count("id"))
+                                  created_at__date__lte=end).aggregate(
+        # Возвращали полученные деньги, а не долг, которого не было.
+        s=Sum(F("paid_cash") + F("paid_kaspi") + F("paid_card") + F("paid_bank")), n=Count("id"))
     part = part_refunds.aggregate(s=Sum("amount"), n=Count("id"))
     avg = (agg["total"] / agg["n"]) if agg["n"] else 0
     courses = Course.objects.filter(created_at__date__gte=start, created_at__date__lte=end)
@@ -649,7 +1067,15 @@ def _report_data(start, end):
             "by_service": by_service, "appt_stats": appt_stats, "avg": avg,
             "refunds": {"s": (refunds["s"] or 0) + (part["s"] or 0), "n": refunds["n"] + part["n"]},
             "courses": {"n": courses.count(),
-                        "closed": courses.filter(status=Course.STATUS_CLOSED).count()}}
+                        "closed": courses.filter(status=Course.STATUS_CLOSED).count()},
+            "debts_now": _debts_now()}
+
+
+def _debts_now():
+    """Сколько всего пациенты должны клинике на сейчас."""
+    agg = Sale.objects.filter(status=Sale.STATUS_PAID, debt_amount__gt=0).aggregate(d=Sum("debt_amount"))
+    paid = DebtPayment.objects.filter(sale__status=Sale.STATUS_PAID).aggregate(s=Sum("amount"))
+    return max((agg["d"] or 0) - (paid["s"] or 0), 0)
 
 
 @director_required
@@ -684,6 +1110,9 @@ def reports_export(request):
     ws["A1"].font = Font(bold=True, size=13)
     ws.append([])
     for label, val in [("Выручка, ₸", data["agg"]["total"]), ("Чеков", data["agg"]["n"]),
+                       ("Оказано в долг, ₸", data["agg"]["debt_given"]),
+                       ("Погашено долгов, ₸", data["agg"]["debt_paid"]),
+                       ("Долги пациентов сейчас, ₸", data["debts_now"]),
                        ("Средний чек, ₸", round(data["avg"])),
                        ("Наличные", data["agg"]["cash"]), ("Kaspi", data["agg"]["kaspi"]),
                        ("Карта", data["agg"]["card"]), ("Перевод", data["agg"]["bank"]),
@@ -706,7 +1135,7 @@ def reports_export(request):
     for c in ws3[1]:
         c.font = bold
     for r in data["by_doctor"]:
-        ws3.append([r["doctor__full_name"] or "Без врача", r["n"], float(r["s"])])
+        ws3.append([_xl(r["doctor__full_name"] or "Без врача"), r["n"], float(r["s"])])
     ws3.column_dimensions["A"].width = 36
 
     ws4 = wb.create_sheet("Чеки")
@@ -717,12 +1146,13 @@ def reports_export(request):
     for s in (Sale.objects.filter(created_at__date__gte=start, created_at__date__lte=end)
               .select_related("patient", "doctor", "created_by").prefetch_related("items")
               .order_by("created_at")):
-        ws4.append([s.pk, timezone.localtime(s.created_at).strftime("%d.%m.%Y %H:%M"),
-                    s.patient.full_name if s.patient else "", s.doctor.full_name if s.doctor else "",
-                    "; ".join(f"{i.name} × {i.quantity} = {i.line_total}" for i in s.items.all()),
-                    s.get_method_display(), float(s.discount_percent), float(s.discount_amount),
-                    float(s.total), s.get_status_display(), float(s.refunded_amount),
-                    s.created_by.get_username() if s.created_by else ""])
+        ws4.append([_xl(c) for c in [
+            s.pk, timezone.localtime(s.created_at).strftime("%d.%m.%Y %H:%M"),
+            s.patient.full_name if s.patient else "", s.doctor.full_name if s.doctor else "",
+            "; ".join(f"{i.name} × {i.quantity} = {i.line_total}" for i in s.items.all()),
+            s.get_method_display(), float(s.discount_percent), float(s.discount_amount),
+            float(s.total), s.get_status_display(), float(s.refunded_amount),
+            s.created_by.get_username() if s.created_by else ""]])
     ws4.column_dimensions["C"].width = 30
     ws4.column_dimensions["E"].width = 50
 

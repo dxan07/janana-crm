@@ -1,7 +1,8 @@
 from django.contrib import admin
 
-from .models import (AuditLog, Certificate, CertificateTemplate, ClinicSettings, Course, Doctor,
-                     Patient, Refund, Sale, SaleItem, Service, log)
+from .models import (AuditLog, CashShift, Certificate, CertificateTemplate, ClinicSettings, Course,
+                     DebtPayment, Doctor, DoctorAbsence, DoctorWorkDay, Patient, Refund, Sale, SaleItem,
+                     Service, StockMove, log)
 
 
 class LoggedAdmin(admin.ModelAdmin):
@@ -17,19 +18,46 @@ class LoggedAdmin(admin.ModelAdmin):
         log(request.user, f"Настройки: {'изменено' if change else 'добавлено'} — "
                           f"{obj._meta.verbose_name}", details)
 
+    def delete_model(self, request, obj):
+        log(request.user, f"Настройки: удалено — {obj._meta.verbose_name}", str(obj))
+        super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        for obj in queryset:
+            log(request.user, f"Настройки: удалено — {obj._meta.verbose_name}", str(obj))
+        super().delete_queryset(request, queryset)
+
+
+class DoctorWorkDayInline(admin.TabularInline):
+    model = DoctorWorkDay
+    extra = 0
+    max_num = 7
+
+
+class DoctorAbsenceInline(admin.TabularInline):
+    model = DoctorAbsence
+    extra = 0
+
 
 @admin.register(Doctor)
 class DoctorAdmin(LoggedAdmin):
     list_display = ("full_name", "specialty", "is_active", "sort_order")
     list_editable = ("is_active", "sort_order")
     search_fields = ("full_name", "specialty")
+    inlines = [DoctorWorkDayInline, DoctorAbsenceInline]
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        if formset.has_changed():
+            log(request.user, "Настройки: график врача", f"{form.instance}: {formset.model._meta.verbose_name_plural}")
 
 
 @admin.register(Service)
 class ServiceAdmin(LoggedAdmin):
-    list_display = ("code", "name", "category", "kind", "price", "duration_min", "is_active")
-    list_editable = ("price", "duration_min", "is_active")
-    list_filter = ("kind", "category", "is_active")
+    list_display = ("code", "name", "category", "kind", "price", "duration_min", "is_active", "track_stock",
+                    "min_stock")
+    list_editable = ("price", "duration_min", "is_active", "track_stock", "min_stock")
+    list_filter = ("kind", "category", "is_active", "track_stock")
     search_fields = ("code", "name")
     list_per_page = 100
 
@@ -98,10 +126,8 @@ class CourseAdmin(admin.ModelAdmin):
         return False
 
 
-@admin.register(Refund)
-class RefundAdmin(admin.ModelAdmin):
-    list_display = ("created_at", "sale", "amount", "method", "reason", "created_by")
-    list_filter = ("method", "created_at")
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """Денежные и складские записи: только просмотр — менять задним числом нельзя."""
 
     def has_add_permission(self, request):
         return False
@@ -113,10 +139,40 @@ class RefundAdmin(admin.ModelAdmin):
         return False
 
 
+@admin.register(Refund)
+class RefundAdmin(ReadOnlyAdmin):
+    list_display = ("created_at", "sale", "amount", "method", "reason", "created_by")
+    list_filter = ("method", "created_at")
+
+
+@admin.register(DebtPayment)
+class DebtPaymentAdmin(ReadOnlyAdmin):
+    list_display = ("created_at", "sale", "amount", "method", "created_by")
+    list_filter = ("method", "created_at")
+
+
+@admin.register(StockMove)
+class StockMoveAdmin(ReadOnlyAdmin):
+    list_display = ("created_at", "service", "kind", "quantity", "sale", "comment", "created_by")
+    list_filter = ("kind", "created_at")
+
+
+@admin.register(CashShift)
+class CashShiftAdmin(ReadOnlyAdmin):
+    list_display = ("date", "created_at", "created_by", "expected", "counted", "difference", "comment")
+    list_filter = ("date",)
+
+
 @admin.register(Certificate)
 class CertificateAdmin(admin.ModelAdmin):
     list_display = ("number", "issue_date", "patient", "doctor", "title")
     search_fields = ("patient__search", "number")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False  # выданную справку не правим задним числом
 
     def has_delete_permission(self, request, obj=None):
         return False

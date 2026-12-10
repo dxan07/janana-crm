@@ -87,6 +87,13 @@
       <h2>Итого</h2>
       <div class="muted">Без скидки: <span id="sub">0</span> ₸ · скидка: <span id="disc">0</span> ₸</div>
       <div class="total-box"><span id="total">0</span> ₸</div>
+      <label style="display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px;margin-top:10px">
+        <input type="checkbox" name="partial" value="1" id="partial" style="width:auto;box-shadow:none"> Пациент платит не всё (остаток в долг)</label>
+      <div class="field" id="partial-box" style="display:none;margin-top:8px">
+        <label for="paid_now">Оплачено сейчас, ₸</label>
+        <input type="number" min="0" step="1" name="paid_now" id="paid_now">
+        <div class="helptext">Долг: <b id="debt-preview">0</b> ₸ — будет виден в карточке пациента и в «Долгах».</div>
+      </div>
       <button class="btn primary" type="submit" style="margin-top:14px">✔ Принять оплату</button>
     </div>
   </div>
@@ -96,7 +103,7 @@
   <tr>
     <td><select name="item_service" class="svc"><option value="">— вручную —</option>
       {% regroup services by category as groups %}
-      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}" data-price="{{ s.price|floatformat:0 }}" data-name="{{ s.name }}">{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
+      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}" data-price="{{ s.price|floatformat:'0u' }}" data-name="{{ s.name }}">{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
     </select></td>
     <td><input type="text" name="item_name" class="nm" placeholder="Название услуги или товара"></td>
     <td><input type="number" name="item_price" class="pr" min="0" step="1" value="0"></td>
@@ -127,7 +134,14 @@
     document.getElementById('sub').textContent = fmt(sub);
     document.getElementById('disc').textContent = fmt(disc);
     document.getElementById('total').textContent = fmt(sub - disc);
+    const pn = parseFloat(document.getElementById('paid_now').value);
+    document.getElementById('debt-preview').textContent = fmt(isNaN(pn) ? 0 : Math.max(sub - disc - pn, 0));
   }
+  document.getElementById('partial').addEventListener('change', function () {
+    document.getElementById('partial-box').style.display = this.checked ? 'block' : 'none';
+    recalc();
+  });
+  document.getElementById('paid_now').addEventListener('input', () => recalc());
   function addRow(item) {
     const tr = tpl.content.firstElementChild.cloneNode(true);
     const svc = tr.querySelector('.svc');

@@ -15,6 +15,8 @@
   <a class="btn primary" href="{% url 'appointment_new' %}?patient={{ p.pk }}">+ Записать</a>
 </div>
 
+{% if p.alerts %}<div class="patient-alert mb">⚠ {{ p.alerts }}</div>{% endif %}
+{% if debt %}<div class="info mb">💰 Долг пациента: <b>{{ debt|floatformat:"0g" }} ₸</b> — доплату можно принять в чеке (список ниже, «Оплаты») или в <a href="{% url 'debt_list' %}">«Долгах»</a>.</div>{% endif %}
 <div class="grid grid-3 mb">
   <div class="tile"><div class="label">Адрес</div><div>{{ p.address|default:"—" }}</div></div>
   <div class="tile"><div class="label">Представитель</div><div>{{ p.guardian|default:"—" }}</div></div>

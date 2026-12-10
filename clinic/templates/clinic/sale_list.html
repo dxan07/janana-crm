@@ -8,8 +8,11 @@
   <a class="btn" href="?">Сегодня</a>
   <a class="btn" href="?date={{ next|date:'Y-m-d' }}">→</a>
   <form method="get"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}" onchange="this.form.submit()" style="width:160px"></form>
+  <a class="btn" href="{% url 'debt_list' %}">Долги</a>
+  <a class="btn" href="{% url 'shift_close' %}?date={{ day|date:'Y-m-d' }}">Закрыть смену</a>
   <a class="btn primary" href="{% url 'sale_new' %}">+ Новый чек</a>
 </div>
+{% if totals.debt_given or totals.debt_paid %}<div class="info">В долг за день: {{ totals.debt_given|floatformat:"0g" }} ₸ · погашено долгов: {{ totals.debt_paid|floatformat:"0g" }} ₸ (доплаты уже в суммах по способам оплаты).</div>{% endif %}
 <div class="grid grid-4 mb">
   <div class="tile accent"><div class="label">Итого за день, ₸</div><div class="value">{{ totals.total|floatformat:"0g" }}</div><div class="small" style="opacity:.8">чеков: {{ count }}</div></div>
   <div class="tile"><div class="label">Наличные, ₸</div><div class="value">{{ totals.cash|floatformat:"0g" }}</div></div>
@@ -27,7 +30,7 @@
         <td>{{ s.patient.full_name|default:"—" }}</td>
         <td class="small">{% for i in s.items.all %}{{ i.name }}{% if i.quantity > 1 %} ×{{ i.quantity }}{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
         <td>{{ s.get_method_display }}</td>
-        <td class="right nowrap"><b>{{ s.total|floatformat:"0g" }}</b>{% if s.discount_percent or s.discount_amount %}<br><span class="muted small">скидка</span>{% endif %}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}{% for r in s.refunds.all %}<br><span class="badge refunded">−{{ r.amount|floatformat:"0g" }}</span>{% endfor %}</td>
+        <td class="right nowrap"><b>{{ s.total|floatformat:"0g" }}</b>{% if s.discount_percent or s.discount_amount %}<br><span class="muted small">скидка</span>{% endif %}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}{% for r in s.refunds.all %}<br><span class="badge refunded">−{{ r.amount|floatformat:"0g" }}</span>{% endfor %}{% if s.debt_amount and s.status == "paid" %}<br><span class="badge gold">долг {{ s.debt_amount|floatformat:"0g" }}</span>{% endif %}</td>
         <td class="muted small">{{ s.created_by.username }}</td>
       </tr>
     {% empty %}<tr><td colspan="7" class="muted">Чеков за этот день нет.</td></tr>{% endfor %}

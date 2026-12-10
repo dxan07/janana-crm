@@ -3,13 +3,19 @@ from django.db.models.signals import post_migrate
 
 # Что группа «Директор» может делать в «Настройках».
 DIRECTOR_PERMS = {
-    "doctor": ["view", "add", "change", "delete"],
+    # Врача не удаляем (пропал бы врач в старых чеках и справках) — снимаем галочку «Работает».
+    "doctor": ["view", "add", "change"],
+    "doctorworkday": ["view", "add", "change", "delete"],
+    "doctorabsence": ["view", "add", "change", "delete"],
     "service": ["view", "add", "change", "delete"],
     "certificatetemplate": ["view", "add", "change", "delete"],
     "clinicsettings": ["view", "change"],
     "patient": ["view", "change"],
     "sale": ["view"],
     "refund": ["view"],
+    "debtpayment": ["view"],
+    "stockmove": ["view"],
+    "cashshift": ["view"],
     "course": ["view"],
     "certificate": ["view"],
     "auditlog": ["view"],

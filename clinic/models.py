@@ -1,3 +1,4 @@
+import datetime
 from decimal import Decimal
 
 from django.conf import settings
@@ -30,6 +31,60 @@ class Doctor(models.Model):
             return f"{parts[0]} {initials}"
         return self.full_name
 
+    def hours_on(self, day):
+        """Рабочее время врача в этот день: (начало, конец) или None — не работает.
+
+        Если график не заполнен, врач считается работающим весь день (как раньше).
+        Использует .all(), чтобы работал prefetch_related в расписании.
+        """
+        for a in self.absences.all():
+            if a.date_from <= day <= a.date_to:
+                return None
+        days = list(self.work_days.all())
+        if not days:
+            return (datetime.time(0, 0), datetime.time(23, 59))
+        for d in days:
+            if d.weekday == day.weekday():
+                return (d.start, d.end)
+        return None
+
+    def absence_on(self, day):
+        return next((a for a in self.absences.all() if a.date_from <= day <= a.date_to), None)
+
+
+class DoctorWorkDay(models.Model):
+    WEEKDAYS = [(0, "Понедельник"), (1, "Вторник"), (2, "Среда"), (3, "Четверг"), (4, "Пятница"),
+                (5, "Суббота"), (6, "Воскресенье")]
+
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="work_days")
+    weekday = models.PositiveSmallIntegerField("День недели", choices=WEEKDAYS)
+    start = models.TimeField("С", default=datetime.time(9, 0))
+    end = models.TimeField("До", default=datetime.time(18, 0))
+
+    class Meta:
+        verbose_name = "Рабочий день"
+        verbose_name_plural = "График работы (если пусто — работает каждый день)"
+        ordering = ["weekday"]
+        constraints = [models.UniqueConstraint(fields=["doctor", "weekday"], name="uniq_doctor_weekday")]
+
+    def __str__(self):
+        return f"{self.get_weekday_display()} {self.start:%H:%M}–{self.end:%H:%M}"
+
+
+class DoctorAbsence(models.Model):
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="absences")
+    date_from = models.DateField("С")
+    date_to = models.DateField("По (включительно)")
+    reason = models.CharField("Причина", max_length=120, default="Отпуск")
+
+    class Meta:
+        verbose_name = "Отпуск / выходной"
+        verbose_name_plural = "Отпуска и выходные"
+        ordering = ["-date_from"]
+
+    def __str__(self):
+        return f"{self.reason}: {self.date_from:%d.%m.%Y}–{self.date_to:%d.%m.%Y}"
+
 
 class Service(models.Model):
     """Услуга, товар или расходник из прайса. Цены меняются в настройках."""
@@ -51,6 +106,9 @@ class Service(models.Model):
     price = models.DecimalField("Цена, ₸", max_digits=12, decimal_places=0, default=0)
     duration_min = models.PositiveIntegerField("Длительность, мин", default=30)
     is_active = models.BooleanField("Активна", default=True)
+    track_stock = models.BooleanField("Учитывать на складе", default=False,
+                                      help_text="Для товаров и расходников: остаток уменьшается при продаже.")
+    min_stock = models.PositiveIntegerField("Предупреждать, когда осталось", default=0)
 
     class Meta:
         verbose_name = "Позиция прайса"
@@ -60,6 +118,11 @@ class Service(models.Model):
     def __str__(self):
         code = f"{self.code} " if self.code else ""
         return f"{code}{self.name} — {self.price:,.0f} ₸".replace(",", " ")
+
+    @property
+    def stock(self):
+        """Остаток = сумма всех движений склада."""
+        return self.stock_moves.aggregate(s=models.Sum("quantity"))["s"] or 0
 
 
 class Patient(models.Model):
@@ -81,6 +144,8 @@ class Patient(models.Model):
     address = models.CharField("Адрес", max_length=255, blank=True)
     benefit = models.CharField("Льгота", max_length=20, choices=BENEFIT_CHOICES, blank=True)
     guardian = models.CharField("Представитель (для детей)", max_length=200, blank=True)
+    alerts = models.CharField("Аллергии и важное", max_length=255, blank=True,
+                              help_text="Видно красным в расписании и записи: аллергии, противопоказания.")
     notes = models.TextField("Заметки", blank=True)
     created_at = models.DateTimeField("Создан", auto_now_add=True)
     # Строка для поиска в нижнем регистре: SQLite не умеет
@@ -179,6 +244,10 @@ class Appointment(models.Model):
         return self.sales.filter(status=Sale.STATUS_PAID).exists()
 
     @property
+    def items_total(self):
+        return sum((i.line_total for i in self.items.all()), Decimal(0))
+
+    @property
     def course_number(self):
         """Номер сеанса в курсе: 3 — значит третий из N."""
         if not self.course_id or self.status in self.NOT_COUNTED:
@@ -188,6 +257,32 @@ class Appointment(models.Model):
             | models.Q(date=self.date, start_time__lt=self.start_time)
             | models.Q(date=self.date, start_time=self.start_time, pk__lt=self.pk))
         return earlier.count() + 1
+
+
+class AppointmentItem(models.Model):
+    """Что пациент получит на приёме и по какой цене. Касса берёт эти позиции в чек.
+
+    Это ещё не деньги: позиции записи можно менять, пока не принята оплата.
+    """
+
+    appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name="items")
+    service = models.ForeignKey(Service, verbose_name="Из прайса", on_delete=models.SET_NULL,
+                                null=True, blank=True)
+    name = models.CharField("Название", max_length=255)
+    price = models.DecimalField("Цена, ₸", max_digits=12, decimal_places=0)
+    quantity = models.PositiveIntegerField("Кол-во", default=1)
+
+    class Meta:
+        verbose_name = "Позиция записи"
+        verbose_name_plural = "Позиции записи"
+        ordering = ["pk"]
+
+    def __str__(self):
+        return f"{self.name} × {self.quantity}"
+
+    @property
+    def line_total(self):
+        return Decimal(self.price) * self.quantity
 
 
 class Sale(models.Model):
@@ -225,7 +320,10 @@ class Sale(models.Model):
     total = models.DecimalField("Итого", max_digits=12, decimal_places=0, default=0)
     status = models.CharField("Статус", max_length=10, choices=STATUS_CHOICES, default=STATUS_PAID)
     refund_reason = models.CharField("Причина возврата", max_length=255, blank=True)
+    refunded_at = models.DateTimeField("Когда возвращён", null=True, blank=True)
     comment = models.CharField("Комментарий", max_length=255, blank=True)
+    # Пациент заплатил не всё: остаток — долг, гасится доплатами (DebtPayment).
+    debt_amount = models.DecimalField("В долг, ₸", max_digits=12, decimal_places=0, default=0)
 
     class Meta:
         verbose_name = "Чек"
@@ -246,10 +344,10 @@ class Sale(models.Model):
 
     @property
     def net_total(self):
-        """Сколько клиника в итоге получила по чеку."""
+        """Сколько клиника в итоге получила по чеку (без возвратов и непогашенного долга)."""
         if self.status == self.STATUS_REFUNDED:
             return Decimal(0)
-        return self.total - self.refunded_amount
+        return self.total - self.refunded_amount - self.debt_left
 
     def recalc(self):
         """Пересчитать суммы по позициям и скидке."""
@@ -260,10 +358,27 @@ class Sale(models.Model):
         total = max(subtotal - discount, Decimal(0))
         self.subtotal = subtotal
         self.total = total
+        self.debt_amount = min(max(Decimal(self.debt_amount or 0), Decimal(0)), total)
         if self.method != "mixed":
+            # Способ оплаты — это деньги, полученные сейчас (итог минус долг).
             self.paid_cash = self.paid_kaspi = self.paid_card = self.paid_bank = Decimal(0)
             field = {"cash": "paid_cash", "kaspi": "paid_kaspi", "card": "paid_card", "bank": "paid_bank"}[self.method]
-            setattr(self, field, total)
+            setattr(self, field, total - self.debt_amount)
+
+    @property
+    def received_now(self):
+        return self.paid_cash + self.paid_kaspi + self.paid_card + self.paid_bank
+
+    @property
+    def debt_paid(self):
+        return self.debt_payments.aggregate(s=models.Sum("amount"))["s"] or Decimal(0)
+
+    @property
+    def debt_left(self):
+        """Сколько пациент ещё должен по чеку."""
+        if self.status != self.STATUS_PAID or not self.debt_amount:
+            return Decimal(0)
+        return max(self.debt_amount - self.debt_paid, Decimal(0))
 
 
 class SaleItem(models.Model):
@@ -309,6 +424,83 @@ class Refund(models.Model):
 
     def __str__(self):
         return f"Возврат {self.amount} ₸ по чеку №{self.sale_id}"
+
+
+class DebtPayment(models.Model):
+    """Доплата долга по чеку. Деньги приходят в день доплаты."""
+
+    METHOD_CHOICES = [m for m in Sale.METHOD_CHOICES if m[0] != "mixed"]
+
+    sale = models.ForeignKey(Sale, verbose_name="Чек", on_delete=models.PROTECT, related_name="debt_payments")
+    amount = models.DecimalField("Сумма, ₸", max_digits=12, decimal_places=0)
+    method = models.CharField("Способ оплаты", max_length=10, choices=METHOD_CHOICES, default="cash")
+    created_at = models.DateTimeField("Когда", default=timezone.now, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кассир",
+                                   on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Доплата долга"
+        verbose_name_plural = "Доплаты долгов"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Доплата {self.amount} ₸ по чеку №{self.sale_id}"
+
+
+class StockMove(models.Model):
+    """Движение склада: + приход, − продажа/списание. Остаток — их сумма."""
+
+    KIND_IN = "in"
+    KIND_SALE = "sale"
+    KIND_WRITEOFF = "writeoff"
+    KIND_RETURN = "return"
+    KIND_ADJUST = "adjust"
+    KIND_CHOICES = [(KIND_IN, "Приход"), (KIND_SALE, "Продажа"), (KIND_WRITEOFF, "Списание"),
+                    (KIND_RETURN, "Возврат по чеку"), (KIND_ADJUST, "Инвентаризация")]
+
+    service = models.ForeignKey(Service, verbose_name="Товар", on_delete=models.PROTECT,
+                                related_name="stock_moves")
+    quantity = models.IntegerField("Кол-во (+ приход, − расход)")
+    kind = models.CharField("Тип", max_length=10, choices=KIND_CHOICES)
+    sale = models.ForeignKey(Sale, verbose_name="Чек", on_delete=models.PROTECT, null=True, blank=True,
+                             related_name="stock_moves")
+    comment = models.CharField("Комментарий", max_length=255, blank=True)
+    created_at = models.DateTimeField("Когда", default=timezone.now, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто", on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Движение склада"
+        verbose_name_plural = "Движения склада"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()}: {self.service.name} {self.quantity:+d}"
+
+
+class CashShift(models.Model):
+    """Закрытие смены: сверка наличных в кассе с тем, что посчитала программа."""
+
+    date = models.DateField("Дата смены", db_index=True)
+    opening_cash = models.DecimalField("Размен на начало, ₸", max_digits=12, decimal_places=0, default=0)
+    cash_in = models.DecimalField("Наличные по чекам, ₸", max_digits=12, decimal_places=0, default=0)
+    debt_cash_in = models.DecimalField("Наличные доплаты долгов, ₸", max_digits=12, decimal_places=0, default=0)
+    cash_out = models.DecimalField("Выдано по возвратам, ₸", max_digits=12, decimal_places=0, default=0)
+    expected = models.DecimalField("Должно быть, ₸", max_digits=12, decimal_places=0, default=0)
+    counted = models.DecimalField("Посчитано, ₸", max_digits=12, decimal_places=0, default=0)
+    difference = models.DecimalField("Расхождение, ₸", max_digits=12, decimal_places=0, default=0)
+    comment = models.CharField("Комментарий", max_length=255, blank=True)
+    created_at = models.DateTimeField("Закрыта", default=timezone.now)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кассир", on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Закрытие смены"
+        verbose_name_plural = "Закрытия смен"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Смена {self.date:%d.%m.%Y}: расхождение {self.difference} ₸"
 
 
 def _percent_of(amount, percent) -> Decimal:
@@ -502,6 +694,11 @@ class ClinicSettings(models.Model):
     work_start = models.TimeField("Начало рабочего дня", default="07:50")
     work_end = models.TimeField("Конец рабочего дня", default="20:00")
     slot_min = models.PositiveIntegerField("Шаг расписания, мин", default=30)
+    reminder_text = models.TextField(
+        "Текст напоминания в WhatsApp",
+        default="Здравствуйте, {имя}! Напоминаем о записи в {клиника}: {дата} в {время}, врач {врач}. "
+                "Если планы изменились, пожалуйста, сообщите нам.",
+        help_text="Подстановки: {имя} {ФИО} {дата} {время} {врач} {клиника} {адрес} {телефон_клиники}")
 
     class Meta:
         verbose_name = "Настройки клиники"

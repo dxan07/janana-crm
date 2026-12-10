@@ -9,7 +9,7 @@
 </style></head>
 <body><div class="center"><form class="card login" method="post">{% csrf_token %}
   <img src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
-  {% if form.errors %}<div class="alert">Неверный логин или пароль.</div>{% endif %}
+  {% if locked %}<div class="alert">Слишком много неудачных попыток. Подождите 15 минут или обратитесь к администратору.</div>{% elif form.errors %}<div class="alert">Неверный логин или пароль.</div>{% endif %}
   <div class="field"><label for="id_username">Логин</label>{{ form.username }}</div>
   <div class="field"><label for="id_password">Пароль</label>{{ form.password }}</div>
   <button class="btn primary" type="submit" style="width:100%;justify-content:center">Войти</button>

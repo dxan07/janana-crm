@@ -73,6 +73,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "clinic.middleware.FirstRunMiddleware",
+    "clinic.middleware.StaffGroupMiddleware",
+    "clinic.middleware.SecurityHeadersMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -130,8 +132,9 @@ LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "schedule"
 LOGOUT_REDIRECT_URL = "login"
 
-# Автовыход через 8 часов и при закрытии окна.
-SESSION_COOKIE_AGE = 8 * 60 * 60
+# Автовыход: через 30 минут бездействия и при закрытии окна (компьютер ресепшена бывает без присмотра).
+SESSION_COOKIE_AGE = 30 * 60
+SESSION_SAVE_EVERY_REQUEST = True  # таймер считается от последнего действия, а не от входа
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Strict"

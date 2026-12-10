@@ -3,6 +3,7 @@ from decimal import Decimal
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db.models import Q
 
 from .iin import parse_iin
 from .models import Appointment, Certificate, Course, Doctor, Patient, Service
@@ -28,7 +29,7 @@ class PatientForm(forms.ModelForm):
     class Meta:
         model = Patient
         fields = ["last_name", "first_name", "middle_name", "iin", "birth_date", "gender",
-                  "phone", "address", "benefit", "guardian", "notes"]
+                  "phone", "address", "benefit", "guardian", "alerts", "notes"]
         widgets = {
             "birth_date": DateInput(),
             "notes": forms.Textarea(attrs={"rows": 3}),
@@ -104,6 +105,8 @@ class AppointmentForm(forms.ModelForm):
                                      widget=forms.HiddenInput)
     course = forms.ModelChoiceField(queryset=Course.objects.all(), required=False,
                                     widget=forms.HiddenInput)
+    outside_ok = forms.BooleanField(label="Записать вне графика врача", required=False)
+    outside_hours = False  # ставится в clean(), если запись не попала в график
 
     class Meta:
         model = Appointment
@@ -114,8 +117,9 @@ class AppointmentForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["doctor"].queryset = Doctor.objects.filter(is_active=True)
+        # Текущая услуга записи остаётся в списке, даже если её убрали из прайса.
         self.fields["service"].queryset = Service.objects.filter(
-            is_active=True, kind=Service.KIND_SERVICE)
+            Q(is_active=True, kind=Service.KIND_SERVICE) | Q(pk=self.instance.service_id or 0))
         self.fields["service"].required = False
 
     def clean(self):
@@ -138,8 +142,31 @@ class AppointmentForm(forms.ModelForm):
                 if start_m < a_end and a_start < end_m:
                     raise forms.ValidationError(
                         f"У врача в это время уже есть запись: {a.start_time:%H:%M} — {a.patient}.")
+            self._check_work_hours(data, doctor, date, start_m, end_m)
         self._check_course(data)
         return data
+
+    def _check_work_hours(self, data, doctor, date, start_m, end_m):
+        """Запись вне графика врача — только с галочкой «Записать вне графика»."""
+        if data.get("outside_ok"):
+            return
+        inst = self.instance
+        if inst.pk and (inst.doctor_id, inst.date, inst.start_time, inst.duration_min) == (
+                doctor.pk, date, data["start_time"], data.get("duration_min")):
+            return  # время не меняли — не мешаем править старую запись
+        hours = doctor.hours_on(date)
+        if hours is None:
+            absence = doctor.absence_on(date)
+            why = f"{absence.reason.lower()} до {absence.date_to:%d.%m}" if absence else "выходной"
+            self.outside_hours = True
+            raise forms.ValidationError(f"У врача в этот день {why}. Отметьте «Записать вне графика», если всё равно нужно.")
+        h_start = hours[0].hour * 60 + hours[0].minute
+        h_end = hours[1].hour * 60 + hours[1].minute
+        if start_m < h_start or end_m > h_end:
+            self.outside_hours = True
+            raise forms.ValidationError(
+                f"Врач работает с {hours[0]:%H:%M} до {hours[1]:%H:%M}. "
+                "Отметьте «Записать вне графика», если всё равно нужно.")
 
     def _check_course(self, data):
         course = data.get("course")

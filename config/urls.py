@@ -5,6 +5,7 @@ from django.urls import path, re_path
 from django.views.generic import RedirectView
 
 from clinic import views
+from clinic.auth import ThrottledLoginView
 
 admin.site.site_header = "JanAna clinic — настройки"
 admin.site.site_title = "JanAna CRM"
@@ -13,12 +14,15 @@ admin.site.index_title = "Настройки"
 urlpatterns = [
     path("", views.schedule, name="schedule"),
     path("setup/", views.first_run, name="first_run"),
-    path("login/", auth_views.LoginView.as_view(template_name="clinic/login.html"), name="login"),
+    path("login/", ThrottledLoginView.as_view(), name="login"),
     path("logout/", auth_views.LogoutView.as_view(), name="logout"),
 
     path("appointments/new/", views.appointment_form, name="appointment_new"),
     path("appointments/<int:pk>/", views.appointment_form, name="appointment_edit"),
     path("appointments/<int:pk>/status/", views.appointment_status, name="appointment_status"),
+    path("appointments/<int:pk>/move/", views.appointment_move, name="appointment_move"),
+    path("appointments/<int:pk>/whatsapp/", views.appointment_whatsapp, name="appointment_whatsapp"),
+    path("schedule/print/", views.schedule_print, name="schedule_print"),
 
     path("patients/", views.patient_list, name="patient_list"),
     path("patients/new/", views.patient_form, name="patient_new"),
@@ -34,6 +38,10 @@ urlpatterns = [
     path("cash/new/", views.sale_new, name="sale_new"),
     path("cash/<int:pk>/", views.sale_detail, name="sale_detail"),
     path("cash/<int:pk>/refund/", views.sale_refund, name="sale_refund"),
+    path("cash/<int:pk>/debt-pay/", views.debt_pay, name="debt_pay"),
+    path("cash/close/", views.shift_close, name="shift_close"),
+    path("debts/", views.debt_list, name="debt_list"),
+    path("stock/", views.stock, name="stock"),
 
     path("certificates/<int:pk>/", views.certificate_print, name="certificate_print"),
 

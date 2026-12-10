@@ -8,7 +8,8 @@ from django.utils import timezone
 
 from .iin import parse_iin
 from .management.commands.seed_demo import make_iin
-from .models import (Appointment, AuditLog, Certificate, CertificateTemplate, Course, Doctor, Patient,
+from .models import (Appointment, AuditLog, CashShift, Certificate, CertificateTemplate, Course, DebtPayment,
+                     Doctor, DoctorAbsence, DoctorWorkDay, Patient,
                      Refund, Sale, Service)
 
 
@@ -136,7 +137,7 @@ class FlowTests(TestCase):
         r = self.client.post(f"/settings/clinic/service/{self.service.pk}/change/", {
             "code": self.service.code, "name": self.service.name, "category": self.service.category,
             "kind": self.service.kind, "unit": self.service.unit, "price": "13500",
-            "duration_min": 30, "is_active": "on"})
+            "duration_min": 30, "is_active": "on", "min_stock": 0})
         self.assertEqual(r.status_code, 302)
         self.service.refresh_from_db()
         self.assertEqual(self.service.price, 13500)
@@ -271,7 +272,7 @@ class CourseTests(TestCase):
         self.assertFalse(appt.is_paid)
         r = self.client.get(f"/cash/new/?appointment={appt.pk}")
         self.assertEqual(r.context["default_discount"], 20)
-        self.assertEqual(r.context["initial_items"][0]["price"], 10000)
+        self.assertEqual(int(r.context["initial_items"][0]["price"]), 10000)
         self.assertEqual(course.session_price, 8000)
 
     def test_fractional_discount_rejected(self):
@@ -345,6 +346,282 @@ class CourseTests(TestCase):
         self.assertEqual(course.status, Course.STATUS_ACTIVE)
 
 
+class ReceptionV2Tests(TestCase):
+    """Цены в записи, график врачей, перенос, напоминания, долги, склад, смена."""
+
+    def setUp(self):
+        self.rec = User.objects.create_user("rec", password="Pass12345!x")
+        self.rec.groups.add(Group.objects.get(name="Ресепшн"))
+        self.dir = User.objects.create_user("dir", password="Pass12345!x", is_staff=True)
+        self.dir.groups.add(Group.objects.get(name="Директор"))
+        self.client.force_login(self.rec)
+        self.doctor = Doctor.objects.create(full_name="Графикова Алия", specialty="Терапевт")
+        self.service = Service.objects.create(name="Приём терапевта", price=10000, duration_min=30)
+        self.patient = Patient.objects.create(last_name="Тестов", first_name="Ерлан", phone="8 701 123 45 67",
+                                              alerts="Аллергия на пенициллин")
+        self.day = timezone.localdate() + datetime.timedelta(days=1)
+
+    def _book(self, time="10:00", **extra):
+        data = {"patient": self.patient.pk, "doctor": self.doctor.pk, "service": self.service.pk,
+                "date": self.day.isoformat(), "start_time": time, "duration_min": 30, "status": "booked",
+                "source": "call", "note": ""}
+        data.update(extra)
+        return self.client.post("/appointments/new/", data)
+
+    def _sell(self, **extra):
+        data = {"patient": self.patient.pk, "method": "cash", "item_service": [str(self.service.pk)],
+                "item_name": [""], "item_price": ["10000"], "item_qty": ["1"],
+                "discount_percent": "0", "discount_amount": "0"}
+        data.update(extra)
+        return self.client.post("/cash/new/", data)
+
+    # --- цены и свои услуги в записи
+    def test_appointment_items_go_to_cash(self):
+        r = self._book(item_service=[str(self.service.pk), ""], item_name=["", "Капельница"],
+                       item_price=["12000", "5000"], item_qty=["1", "2"], item_save=["0", "0"])
+        self.assertEqual(r.status_code, 302)
+        appt = Appointment.objects.get()
+        self.assertEqual([(i.name, i.price, i.quantity) for i in appt.items.all()],
+                         [("Приём терапевта", 12000, 1), ("Капельница", 5000, 2)])
+        self.assertEqual(appt.items_total, 22000)
+        r = self.client.get(f"/cash/new/?appointment={appt.pk}")
+        self.assertEqual([(i["name"], int(i["price"]), i["qty"]) for i in r.context["initial_items"]],
+                         [("Приём терапевта", 12000, 1), ("Капельница", 5000, 2)])
+        self.assertTrue(AuditLog.objects.filter(action="Новая запись", details__contains="цена вручную").exists())
+        self.assertEqual(self.client.get(f"/appointments/{appt.pk}/").status_code, 200)
+
+    def test_save_to_price_only_with_rights(self):
+        items = {"item_service": [str(self.service.pk), ""], "item_name": ["", "Новая процедура"],
+                 "item_price": ["15000", "7000"], "item_qty": ["1", "1"], "item_save": ["1", "1"]}
+        self._book(**items)
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.price, 10000)  # ресепшн прайс не меняет
+        self.assertFalse(Service.objects.filter(name="Новая процедура").exists())
+        self.client.force_login(self.dir)
+        self._book(time="11:00", **items)
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.price, 15000)
+        new = Service.objects.get(name="Новая процедура")
+        self.assertEqual(new.price, 7000)
+        self.assertEqual(Appointment.objects.get(start_time="11:00").items.last().service, new)
+        self.assertTrue(AuditLog.objects.filter(action="Прайс: цена изменена из записи").exists())
+
+    # --- график врачей
+    def test_work_hours_and_absence(self):
+        DoctorWorkDay.objects.create(doctor=self.doctor, weekday=self.day.weekday(),
+                                     start=datetime.time(9), end=datetime.time(13))
+        r = self._book(time="13:00")
+        self.assertContains(r, "Врач работает с 09:00 до 13:00")
+        self.assertEqual(self._book(time="13:00", outside_ok="on").status_code, 302)
+        self.assertEqual(self._book(time="10:00").status_code, 302)
+        DoctorAbsence.objects.create(doctor=self.doctor, date_from=self.day, date_to=self.day, reason="Отпуск")
+        r = self._book(time="11:00")
+        self.assertContains(r, "отпуск")
+        r = self.client.get(f"/?date={self.day.isoformat()}")
+        self.assertContains(r, "Отпуск до")
+        self.assertContains(r, "cell off")
+        self.assertContains(r, "⚠")  # аллергия пациента видна в расписании
+
+    def test_other_day_without_schedule_is_free(self):
+        other = (self.day.weekday() + 1) % 7
+        DoctorWorkDay.objects.create(doctor=self.doctor, weekday=other)
+        self.assertContains(self._book(), "выходной")
+
+    # --- перенос перетаскиванием
+    def test_move_appointment(self):
+        self._book()
+        Patient.objects.create(last_name="Другой", first_name="Пациент")
+        appt = Appointment.objects.get()
+        r = self.client.post(f"/appointments/{appt.pk}/move/", {"doctor": self.doctor.pk, "date": self.day.isoformat(),
+                                                               "time": "12:00"})
+        self.assertTrue(r.json()["ok"])
+        appt.refresh_from_db()
+        self.assertEqual(appt.start_time, datetime.time(12))
+        self.assertTrue(AuditLog.objects.filter(action="Запись перенесена").exists())
+        # Пересечение с другой записью — нельзя.
+        self._book(time="15:00")
+        r = self.client.post(f"/appointments/{appt.pk}/move/", {"doctor": self.doctor.pk, "date": self.day.isoformat(),
+                                                               "time": "15:00"})
+        self.assertFalse(r.json()["ok"])
+        self.assertIn("уже есть запись", r.json()["error"])
+        # Вне графика — спрашиваем, с force=1 переносим.
+        DoctorWorkDay.objects.create(doctor=self.doctor, weekday=self.day.weekday(),
+                                     start=datetime.time(9), end=datetime.time(18))
+        r = self.client.post(f"/appointments/{appt.pk}/move/", {"doctor": self.doctor.pk, "date": self.day.isoformat(),
+                                                               "time": "19:00"})
+        self.assertTrue(r.json()["outside"])
+        r = self.client.post(f"/appointments/{appt.pk}/move/", {"doctor": self.doctor.pk, "date": self.day.isoformat(),
+                                                               "time": "19:00", "force": "1"})
+        self.assertTrue(r.json()["ok"])
+        # Принятую запись не двигаем.
+        appt.status = Appointment.STATUS_DONE
+        appt.save()
+        r = self.client.post(f"/appointments/{appt.pk}/move/", {"doctor": self.doctor.pk, "date": self.day.isoformat(),
+                                                               "time": "09:00"})
+        self.assertFalse(r.json()["ok"])
+
+    # --- напоминание и печать
+    def test_whatsapp_reminder_and_print(self):
+        from unittest import mock
+
+        from .views import whatsapp_phone
+        self.assertEqual(whatsapp_phone("8 701 123 45 67"), "77011234567")
+        self.assertEqual(whatsapp_phone("+7 (701) 123-45-67"), "77011234567")
+        self.assertEqual(whatsapp_phone("123"), "")
+        self._book()
+        appt = Appointment.objects.get()
+        with mock.patch("webbrowser.open") as opened:
+            self.client.post(f"/appointments/{appt.pk}/whatsapp/")
+        url = opened.call_args[0][0]
+        self.assertTrue(url.startswith("https://wa.me/77011234567?text="))
+        self.assertIn("%D0%95%D1%80%D0%BB%D0%B0%D0%BD", url)  # «Ерлан»
+        r = self.client.get(f"/schedule/print/?date={self.day.isoformat()}")
+        self.assertContains(r, "Тестов Ерлан")
+        self.assertContains(r, "пенициллин")
+
+    def test_open_redirect_blocked(self):
+        self._book()
+        appt = Appointment.objects.get()
+        r = self.client.post(f"/appointments/{appt.pk}/status/", {"status": "confirmed", "next": "//evil.example/x"})
+        self.assertEqual(r["Location"], "/")
+
+    # --- долги
+    def test_debt_flow(self):
+        r = self._sell(partial="1", paid_now="4000")
+        self.assertEqual(r.status_code, 302)
+        sale = Sale.objects.get()
+        self.assertEqual((sale.total, sale.debt_amount, sale.paid_cash, sale.debt_left), (10000, 6000, 4000, 6000))
+        r = self.client.get("/debts/")
+        self.assertContains(r, "Тестов Ерлан")
+        self.assertContains(self.client.get(f"/patients/{self.patient.pk}/"), "Долг пациента")
+        self.client.post(f"/cash/{sale.pk}/debt-pay/", {"amount": "2500", "method": "kaspi"})
+        self.assertEqual(sale.debt_left, 3500)
+        self.client.post(f"/cash/{sale.pk}/debt-pay/", {"amount": "99999", "method": "cash"})
+        self.assertEqual(sale.debt_left, 0)
+        self.assertEqual(DebtPayment.objects.get(method="cash").amount, 3500)  # не больше долга
+        # Касса дня: доплаты в суммах по способам.
+        r = self.client.get("/cash/")
+        self.assertEqual(r.context["totals"]["kaspi"], 2500)
+        self.assertEqual(r.context["totals"]["cash"], 7500)
+        # После доплат полный возврат не оформить.
+        self.client.post(f"/cash/{sale.pk}/refund/", {"reason": "тест"})
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, Sale.STATUS_PAID)
+
+    def test_debt_needs_patient(self):
+        r = self._sell(patient="", partial="1", paid_now="0")
+        self.assertContains(r, "только на пациента")
+        self.assertFalse(Sale.objects.exists())
+
+    # --- склад
+    def test_stock_flow(self):
+        honey = Service.objects.create(name="Мёд", price=4500, kind=Service.KIND_PRODUCT, track_stock=True,
+                                       min_stock=2)
+        self.client.post("/stock/", {"service": honey.pk, "kind": "in", "quantity": "5", "comment": "поставка"})
+        self.assertEqual(honey.stock, 5)
+        r = self._sell(item_service=[str(honey.pk)], item_name=[""], item_price=["4500"], item_qty=["3"])
+        sale = Sale.objects.get()
+        self.assertEqual(honey.stock, 2)
+        self.assertContains(self.client.get(r["Location"]), "заканчивается")
+        self.client.post(f"/cash/{sale.pk}/refund/", {"reason": "вернули банку"})
+        self.assertEqual(honey.stock, 5)
+        r = self.client.post("/stock/", {"service": honey.pk, "kind": "writeoff", "quantity": "1"}, follow=True)
+        self.assertContains(r, "укажите причину")
+        r = self.client.post("/stock/", {"service": honey.pk, "kind": "adjust", "quantity": "4"}, follow=True)
+        self.assertContains(r, "проводит директор")  # ресепшн инвентаризацию не делает
+        self.client.force_login(self.dir)
+        self.client.post("/stock/", {"service": honey.pk, "kind": "adjust", "quantity": "4", "comment": "пересчёт"})
+        self.assertEqual(honey.stock, 4)
+        self.assertEqual(self.client.get("/stock/").status_code, 200)
+
+    # --- закрытие смены
+    def test_shift_close(self):
+        self._sell()  # 10 000 наличными
+        self._sell(partial="1", paid_now="3000")  # 3 000 наличными, 7 000 в долг
+        refunded = Sale.objects.order_by("pk").first()
+        self.client.post(f"/cash/{refunded.pk}/refund/", {"reason": "тест"})  # −10 000
+        sale = Sale.objects.order_by("pk").last()
+        self.client.post(f"/cash/{sale.pk}/debt-pay/", {"amount": "2000", "method": "cash"})  # +2 000
+        today = timezone.localdate().isoformat()
+        r = self.client.get(f"/cash/close/?date={today}")
+        self.assertEqual(r.context["nums"]["net"], 5000)
+        self.client.post("/cash/close/", {"date": today, "opening_cash": "1000", "counted": "5500"})
+        shift = CashShift.objects.get()
+        self.assertEqual((shift.expected, shift.difference), (6000, -500))
+        self.assertTrue(AuditLog.objects.filter(action="Закрытие смены").exists())
+
+
+class ReviewFixTests(TestCase):
+    """Регрессии по ревью и аудиту безопасности."""
+
+    setUp = ReceptionV2Tests.setUp
+    _book = ReceptionV2Tests._book
+    _sell = ReceptionV2Tests._sell
+
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()  # счётчики неудачных входов
+
+    def test_price_attribute_not_localized(self):
+        # «4 500» с пробелом не принимало поле цены — услуги дороже 999 ₸ шли в чек с пустой ценой.
+        r = self.client.get("/cash/new/")
+        self.assertContains(r, 'data-price="10000"')
+
+    def test_paid_appointment_items_locked(self):
+        self._book(item_service=[str(self.service.pk)], item_name=[""], item_price=["10000"], item_qty=["1"])
+        appt = Appointment.objects.get()
+        self._sell(appointment=appt.pk)
+        r = self.client.post(f"/appointments/{appt.pk}/", {
+            "patient": self.patient.pk, "doctor": self.doctor.pk, "service": self.service.pk,
+            "date": self.day.isoformat(), "start_time": "10:00", "duration_min": 30, "status": "done",
+            "source": "call", "item_service": [""], "item_name": ["Другое"], "item_price": ["1"],
+            "item_qty": ["1"]})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual([(i.name, i.price) for i in appt.items.all()], [("Приём терапевта", 10000)])
+
+    def test_debt_pay_cannot_exceed(self):
+        self._sell(partial="1", paid_now="0")
+        sale = Sale.objects.get()
+        for _ in range(3):
+            self.client.post(f"/cash/{sale.pk}/debt-pay/", {"amount": "10000", "method": "cash"})
+        self.assertEqual(DebtPayment.objects.count(), 1)
+
+    def test_login_lockout(self):
+        self.client.logout()
+        for _ in range(5):
+            self.client.post("/login/", {"username": "rec", "password": "wrong-pass"})
+        r = self.client.post("/login/", {"username": "rec", "password": "Pass12345!x"})
+        self.assertContains(r, "Слишком много неудачных попыток")
+        self.assertFalse(r.wsgi_request.user.is_authenticated)
+        self.assertTrue(AuditLog.objects.filter(action__startswith="Вход заблокирован").exists())
+        from django.core.cache import cache
+        cache.clear()
+        r = self.client.post("/login/", {"username": "rec", "password": "Pass12345!x"})
+        self.assertEqual(r.status_code, 302)
+
+    def test_security_headers_and_role_required(self):
+        r = self.client.get("/")
+        self.assertIn("default-src 'self'", r["Content-Security-Policy"])
+        self.assertEqual(r["Cache-Control"], "no-store")
+        nobody = User.objects.create_user("nobody", password="Pass12345!x")
+        self.client.force_login(nobody)
+        self.assertEqual(self.client.get("/patients/").status_code, 403)
+
+    def test_excel_formula_escaped(self):
+        from .views import _xl
+        self.assertEqual(_xl('=HYPERLINK("http://x")'), "'=HYPERLINK(\"http://x\")")
+        self.assertEqual(_xl("Иванов"), "Иванов")
+        self.assertEqual(_xl(5), 5)
+
+    def test_admin_delete_logged_and_doctor_not_deletable(self):
+        self.client.force_login(self.dir)
+        self.assertNotEqual(self.client.get(f"/settings/clinic/doctor/{self.doctor.pk}/delete/").status_code, 200)
+        tpl = CertificateTemplate.objects.create(name="Удаляемый", title="Т", body="Т")
+        self.client.post(f"/settings/clinic/certificatetemplate/{tpl.pk}/delete/", {"post": "yes"})
+        self.assertFalse(CertificateTemplate.objects.filter(pk=tpl.pk).exists())
+        self.assertTrue(AuditLog.objects.filter(action__startswith="Настройки: удалено").exists())
+
+
 class SettingsAdminTests(TestCase):
     """Страницы настроек (админка) открываются и сохраняют изменения."""
 
@@ -358,7 +635,7 @@ class SettingsAdminTests(TestCase):
             self.assertEqual(self.client.get(url).status_code, 200, url)
         r = self.client.post(f"/settings/clinic/service/{svc.pk}/change/", {
             "code": svc.code, "name": svc.name, "category": svc.category, "kind": svc.kind,
-            "unit": svc.unit, "price": "13000", "duration_min": 30, "is_active": "on"})
+            "unit": svc.unit, "price": "13000", "duration_min": 30, "is_active": "on", "min_stock": 0})
         self.assertEqual(r.status_code, 302)
         svc.refresh_from_db()
         self.assertEqual(svc.price, 13000)

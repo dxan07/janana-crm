@@ -25,17 +25,30 @@
       {% if sale.discount_percent or sale.discount_amount %}<tr><td colspan="3">Скидка{% if sale.discount_percent %} {{ sale.discount_percent|floatformat:"-2" }}%{% endif %}{% if sale.discount_amount %} + {{ sale.discount_amount|floatformat:"0g" }} ₸{% endif %}</td><td class="right">−{{ sale.discount_total|floatformat:"0g" }}</td></tr>{% endif %}
       <tr><td colspan="3"><b>Итого</b> ({{ sale.get_method_display }})</td><td class="right"><b>{{ sale.total|floatformat:"0g" }}</b></td></tr>
       {% for r in refunds %}<tr><td colspan="3">Возврат {{ r.created_at|date:"d.m.Y" }} ({{ r.get_method_display }}): {{ r.reason }}</td><td class="right">−{{ r.amount|floatformat:"0g" }}</td></tr>{% endfor %}
+      {% if sale.debt_amount %}<tr><td colspan="3">Оплачено при приёме</td><td class="right">{{ sale.received_now|floatformat:"0g" }}</td></tr>
+        {% for d in debt_payments %}<tr><td colspan="3">Доплата {{ d.created_at|date:"d.m.Y" }} ({{ d.get_method_display }})</td><td class="right">{{ d.amount|floatformat:"0g" }}</td></tr>{% endfor %}
+        <tr><td colspan="3"><b>{% if sale.debt_left %}Долг пациента{% else %}Долг погашен{% endif %}</b></td><td class="right"><b>{{ sale.debt_left|floatformat:"0g" }}</b></td></tr>{% endif %}
       {% if refunds %}<tr><td colspan="3"><b>Оплачено с учётом возвратов</b></td><td class="right"><b>{{ sale.net_total|floatformat:"0g" }}</b></td></tr>{% endif %}
     </tbody>
   </table>
   <div class="print-sign"><div>Кассир: {{ sale.created_by.get_full_name|default:sale.created_by.username }}</div><div class="line"></div></div>
 </div>
 
+{% if sale.debt_left %}
+<div class="card no-print" style="max-width:760px;margin:16px auto 0">
+  <h2>Доплата долга</h2>
+  <form method="post" action="{% url 'debt_pay' sale.pk %}" style="display:flex;gap:10px;flex-wrap:wrap">{% csrf_token %}
+    <input type="number" name="amount" min="1" max="{{ sale.debt_left|floatformat:'0u' }}" step="1" value="{{ sale.debt_left|floatformat:'0u' }}" style="width:160px" required>
+    <select name="method" style="width:200px">{% for v, l in debt_methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+    <button class="btn gold" type="submit">Принять доплату</button>
+  </form>
+</div>
+{% endif %}
 {% if course %}
 <div class="card no-print" style="max-width:760px;margin:16px auto 0">
   <p class="muted" style="margin:0">Это оплата курса «{{ course.name }}». Возврат за непройденные сеансы оформляется в <a href="{{ course.get_absolute_url }}">карточке курса</a> кнопкой «Закрыть курс».</p>
 </div>
-{% elif sale.status == "paid" and not refunds %}
+{% elif sale.status == "paid" and not refunds and not debt_payments %}
 <div class="card no-print" style="max-width:760px;margin:16px auto 0">
   <h2>Возврат</h2>
   <form method="post" action="{% url 'sale_refund' sale.pk %}" style="display:flex;gap:10px">{% csrf_token %}

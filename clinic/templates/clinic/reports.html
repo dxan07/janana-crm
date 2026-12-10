@@ -48,6 +48,8 @@
     </table>
     {% if refunds.n %}<p class="muted small">Возвратов (полных и частичных): {{ refunds.n }} на {{ refunds.s|floatformat:"0g" }} ₸ (в выручку не входят).</p>{% endif %}
     {% if courses.n %}<p class="muted small">Оформлено курсов процедур: {{ courses.n }}{% if courses.closed %}, из них закрыто досрочно: {{ courses.closed }}{% endif %}.</p>{% endif %}
+    {% if agg.debt_given or agg.debt_paid %}<p class="muted small">Оказано в долг за период: {{ agg.debt_given|floatformat:"0g" }} ₸, погашено долгов: {{ agg.debt_paid|floatformat:"0g" }} ₸. «По способам оплаты» — полученные деньги, с доплатами долгов.</p>{% endif %}
+    {% if debts_now %}<p class="small"><a href="{% url 'debt_list' %}">Долги пациентов на сейчас: <b>{{ debts_now|floatformat:"0g" }} ₸</b> →</a></p>{% endif %}
   </div>
 </div>
 {{ chart|json_script:"chart-data" }}

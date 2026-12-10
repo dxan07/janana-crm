@@ -1,0 +1,37 @@
+{% extends "clinic/base.html" %}
+{% block title %}Долги пациентов — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Долги пациентов</h1><div class="muted">Чеки, оплаченные не полностью</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'sale_list' %}">← Касса</a>
+</div>
+<div class="grid grid-4 mb">
+  <div class="tile accent"><div class="label">Всего должны, ₸</div><div class="value">{{ total|floatformat:"0g" }}</div></div>
+  <div class="tile"><div class="label">Чеков с долгом</div><div class="value">{{ rows|length }}</div></div>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>Чек</th><th>Пациент</th><th>Телефон</th><th class="right">Чек, ₸</th><th class="right">Долг, ₸</th><th>Доплата</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="nowrap"><a href="{% url 'sale_detail' r.sale.pk %}">№{{ r.sale.pk }}</a><br><span class="muted small">{{ r.sale.created_at|date:"d.m.Y" }}</span></td>
+        <td>{% if r.sale.patient %}<a href="{{ r.sale.patient.get_absolute_url }}">{{ r.sale.patient.full_name }}</a>{% else %}—{% endif %}</td>
+        <td class="nowrap">{{ r.sale.patient.phone|default:"—" }}</td>
+        <td class="right">{{ r.sale.total|floatformat:"0g" }}</td>
+        <td class="right"><b>{{ r.left|floatformat:"0g" }}</b></td>
+        <td>
+          <form method="post" action="{% url 'debt_pay' r.sale.pk %}" style="display:flex;gap:6px">{% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.path }}">
+            <input type="number" name="amount" min="1" max="{{ r.left|floatformat:'0u' }}" value="{{ r.left|floatformat:'0u' }}" style="width:110px" required>
+            <select name="method" style="width:130px">{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select>
+            <button class="btn sm gold" type="submit">Принять</button>
+          </form>
+        </td>
+      </tr>
+    {% empty %}<tr><td colspan="6" class="muted">Долгов нет.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

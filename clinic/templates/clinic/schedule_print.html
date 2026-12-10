@@ -1,0 +1,37 @@
+{% extends "clinic/base.html" %}
+{% load static %}
+{% block title %}Приёмы на {{ day|date:"d.m.Y" }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+  <a class="btn" href="/?date={{ day|date:'Y-m-d' }}">← Расписание</a>
+  <button class="btn primary" onclick="window.print()">🖨 Печать</button>
+  <span class="muted small" style="align-self:center">Каждый врач печатается на отдельной странице.</span>
+</div>
+{% for doctor, appts in groups %}
+<div class="print-page" style="{% if not forloop.last %}break-after:page;{% endif %}margin-bottom:16px">
+  <div class="print-head">
+    <img src="{% static 'clinic/logo.png' %}" alt="JanAna clinic">
+    <div class="req"><b>{{ doctor.full_name }}</b><br>{{ doctor.specialty }}<br>{{ day|date:"l, j E Y" }}</div>
+  </div>
+  <table class="list">
+    <thead><tr><th>Время</th><th>Пациент</th><th>Телефон</th><th>Услуги</th><th>Важно</th></tr></thead>
+    <tbody>
+    {% for a in appts %}
+      <tr>
+        <td class="nowrap"><b>{{ a.start_time|time:"H:i" }}</b><br><span class="small muted">{{ a.duration_min }} мин</span></td>
+        <td>{{ a.patient.full_name }}{% if a.patient.age is not None %}<br><span class="small muted">{{ a.patient.age }} лет</span>{% endif %}</td>
+        <td class="nowrap">{{ a.patient.phone|default:"—" }}</td>
+        <td class="small">{% for i in a.items.all %}{{ i.name }}{% if i.quantity > 1 %} ×{{ i.quantity }}{% endif %}{% if not forloop.last %}, {% endif %}{% empty %}{{ a.service.name|default:"—" }}{% endfor %}
+          {% if a.course_id %}<br>курс «{{ a.course.name }}»{% endif %}{% if a.note %}<br><i>{{ a.note }}</i>{% endif %}</td>
+        <td class="small">{% if a.patient.alerts %}<span class="alert-mark">⚠ {{ a.patient.alerts }}</span>{% endif %}
+          {% if a.status != "booked" %}<br>{{ a.get_status_display }}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="small muted">Всего приёмов: {{ appts|length }}</p>
+</div>
+{% empty %}
+<div class="card"><p class="muted">На {{ day|date:"d.m.Y" }} записей нет.</p></div>
+{% endfor %}
+{% endblock %}

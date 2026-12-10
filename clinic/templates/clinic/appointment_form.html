@@ -24,6 +24,11 @@
       {% endif %}
     {% endfor %}
     <span class="spacer" style="flex:1"></span>
+    {% if instance.patient.phone %}
+    <form method="post" action="{% url 'appointment_whatsapp' instance.pk %}">{% csrf_token %}
+      <button class="btn" type="submit" title="Откроет WhatsApp с готовым текстом — отправляете сами">📱 Напомнить</button>
+    </form>
+    {% endif %}
     <a class="btn gold" href="{% url 'sale_new' %}?appointment={{ instance.pk }}">💳 Оплата</a>
     <a class="btn" href="{% url 'certificate_new' instance.patient.pk %}?appointment={{ instance.pk }}">📄 Справка</a>
     <a class="btn" href="{% url 'patient_detail' instance.patient.pk %}">👤 Карточка</a>
@@ -57,6 +62,7 @@
       <span class="muted small" id="pchosen-info">{{ patient.phone }}</span>
       <span class="x" id="pclear" title="Убрать">✕</span>
     </div>
+    <div class="patient-alert" id="palert" style="{% if not patient.alerts %}display:none{% endif %}">⚠ <span id="palert-text">{{ patient.alerts }}</span></div>
     <div id="newp" style="margin-top:14px;{% if patient %}display:none{% endif %}">
       <div class="muted small" style="margin-bottom:8px">…или новый пациент (подробности можно заполнить потом в карточке):</div>
       <div class="form-grid">
@@ -80,10 +86,45 @@
       {% with f=form.source %}{% include "clinic/_field.html" %}{% endwith %}
       {% with f=form.note %}{% include "clinic/_field.html" %}{% endwith %}
     </div>
+    {% if outside_hours or form.outside_ok.value %}
+    <label style="display:flex;gap:8px;align-items:center;color:var(--bad);font-size:14px;margin-bottom:10px">
+      {{ form.outside_ok }} {{ form.outside_ok.label }}</label>
+    {% endif %}
     <button class="btn primary" type="submit">Сохранить запись</button>
   </div>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>Услуги и цены</h2>
+    {% if items_locked %}<div class="info">Запись уже оплачена — позиции изменить нельзя (они в чеке). Поправки — через возврат в кассе.</div>{% endif %}
+    <p class="muted small" style="margin-top:-6px">Касса возьмёт эти позиции в чек. Цену можно менять; можно вписать свою услугу текстом.
+      {% if can_change_price or can_add_service %}Галочка «в прайс» сохранит {% if can_add_service %}новую услугу{% endif %}{% if can_add_service and can_change_price %} или {% endif %}{% if can_change_price %}новую цену{% endif %} в прайс для следующих записей.{% endif %}</p>
+    <table class="items" style="width:100%">
+      <thead><tr class="muted small"><td>Из прайса</td><td>Название</td><td style="width:130px">Цена, ₸</td><td style="width:80px">Кол-во</td><td style="width:110px" class="right">Сумма</td>{% if can_change_price or can_add_service %}<td style="width:80px">В прайс</td>{% endif %}<td></td></tr></thead>
+      <tbody id="rows"></tbody>
+      <tfoot><tr><td colspan="4" class="right muted">Итого по записи:</td><td class="right"><b id="items-total">0</b> ₸</td><td colspan="2"></td></tr></tfoot>
+    </table>
+    <button type="button" class="btn sm" id="addrow" style="margin-top:8px">+ Добавить услугу</button>
+  </div>
 </form>
-{{ services_json|json_script:"svc-durations" }}
+
+<template id="rowtpl">
+  <tr>
+    <td><select name="item_service" class="svc"><option value="">— вручную —</option>
+      {% regroup services by category as groups %}
+      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}">{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
+    </select></td>
+    <td><input type="text" name="item_name" class="nm" maxlength="255" placeholder="Название услуги"></td>
+    <td><input type="number" name="item_price" class="pr" min="0" step="1" value="0"></td>
+    <td><input type="number" name="item_qty" class="qt" min="1" max="1000" step="1" value="1"></td>
+    <td class="right"><b class="lt">0</b></td>
+    {% if can_change_price or can_add_service %}<td><input type="hidden" name="item_save" class="sv-val" value="0"><label class="small" style="display:flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" class="sv" style="width:auto;box-shadow:none"> <span class="sv-txt"></span></label></td>{% endif %}
+    <td>{% if not can_change_price and not can_add_service %}<input type="hidden" name="item_save" value="0">{% endif %}<button type="button" class="btn sm danger del" title="Убрать">✕</button></td>
+  </tr>
+</template>
+{{ services_json|json_script:"svc-info" }}
+{{ items_json|json_script:"initial-items" }}
+{{ can_change_price|yesno:"1,0"|json_script:"can-change" }}
+{{ can_add_service|yesno:"1,0"|json_script:"can-add" }}
 {% endblock %}
 
 {% block scripts %}
@@ -100,10 +141,13 @@
     document.getElementById('pchosen-name').textContent = p.name;
     document.getElementById('pchosen-info').textContent = [p.phone, p.birth].filter(Boolean).join(' · ');
     chosen.style.display = 'flex'; newp.style.display = 'none';
+    document.getElementById('palert-text').textContent = p.alerts || '';
+    document.getElementById('palert').style.display = p.alerts ? 'block' : 'none';
     box.classList.remove('open'); input.value = '';
   }
   document.getElementById('pclear').onclick = function () {
     hidden.value = ''; chosen.style.display = 'none'; newp.style.display = 'block'; input.focus();
+    document.getElementById('palert').style.display = 'none';
   };
   input.addEventListener('input', function () {
     clearTimeout(timer);
@@ -129,12 +173,73 @@
       box.classList.add('open');
     }, 200);
   });
-  // Длительность подставляется из услуги.
-  const durations = JSON.parse(document.getElementById('svc-durations').textContent);
+  // ----- Услуги и цены
+  const info = JSON.parse(document.getElementById('svc-info').textContent);
+  const canChange = JSON.parse(document.getElementById('can-change').textContent) === '1';
+  const canAdd = JSON.parse(document.getElementById('can-add').textContent) === '1';
+  const rows = document.getElementById('rows'), tpl = document.getElementById('rowtpl');
+  const fmt = n => Math.round(n).toLocaleString('ru-RU');
+  function recalc() {
+    let sum = 0;
+    rows.querySelectorAll('tr').forEach(function (tr) {
+      const p = parseFloat(tr.querySelector('.pr').value) || 0, q = parseInt(tr.querySelector('.qt').value) || 1;
+      tr.querySelector('.lt').textContent = fmt(p * q); sum += p * q;
+      // Галочка «в прайс»: новая услуга (вручную) или новая цена для услуги из прайса.
+      const sv = tr.querySelector('.sv');
+      if (sv) {
+        const id = tr.querySelector('.svc').value, s = info[id];
+        let txt = '';
+        if (!id && canAdd && tr.querySelector('.nm').value.trim()) txt = 'добавить';
+        if (id && s && canChange && parseFloat(s.p) !== p) txt = 'новая цена';
+        sv.parentElement.style.visibility = txt ? 'visible' : 'hidden';
+        tr.querySelector('.sv-txt').textContent = txt;
+        if (!txt) sv.checked = false;
+        tr.querySelector('.sv-val').value = sv.checked ? '1' : '0';
+      }
+    });
+    document.getElementById('items-total').textContent = fmt(sum);
+  }
+  function addRow(item) {
+    const tr = tpl.content.firstElementChild.cloneNode(true);
+    const sel = tr.querySelector('.svc');
+    if (item) {
+      sel.value = item.service || '';
+      tr.querySelector('.nm').value = item.name || '';
+      tr.querySelector('.pr').value = item.price || 0;
+      tr.querySelector('.qt').value = item.qty || 1;
+      const svb = tr.querySelector('.sv'); if (svb && item.save) svb.checked = true;
+    }
+    sel.addEventListener('change', function () {
+      const s = info[sel.value];
+      if (s) { tr.querySelector('.nm').value = s.n; tr.querySelector('.pr').value = s.p; }
+      recalc();
+    });
+    tr.querySelector('.del').onclick = function () { tr.remove(); recalc(); };
+    tr.querySelectorAll('input').forEach(i => i.addEventListener('input', recalc));
+    const sv = tr.querySelector('.sv'); if (sv) sv.addEventListener('change', recalc);
+    rows.appendChild(tr); recalc();
+    return tr;
+  }
+  document.getElementById('addrow').onclick = () => addRow().querySelector('.svc').focus();
+  JSON.parse(document.getElementById('initial-items').textContent).forEach(addRow);
+
+  // Основная услуга: длительность и первая строка цен.
   const svc = document.getElementById('id_service');
   const dur = document.getElementById('id_duration_min');
-  if (svc && dur) svc.addEventListener('change', function () {
-    const m = durations[svc.value]; if (m) dur.value = m;
+  let prevMain = svc ? svc.value : '';
+  if (svc) svc.addEventListener('change', function () {
+    const s = info[svc.value];
+    if (s && dur) dur.value = s.d;
+    const first = rows.querySelector('tr');
+    if (s) {
+      if (first && (first.querySelector('.svc').value === prevMain || !first.querySelector('.nm').value.trim())) {
+        first.querySelector('.svc').value = svc.value;
+        first.querySelector('.nm').value = s.n; first.querySelector('.pr').value = s.p; recalc();
+      } else if (!first) {
+        addRow({service: svc.value, name: s.n, price: s.p, qty: 1});
+      }
+    }
+    prevMain = svc.value;
   });
 })();
 </script>

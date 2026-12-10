@@ -11,6 +11,7 @@
   <a class="btn" href="?date={{ today|date:'Y-m-d' }}">Сегодня</a>
   <a class="btn" href="?date={{ next|date:'Y-m-d' }}">→</a>
   <form method="get"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}" onchange="this.form.submit()" style="width:160px"></form>
+  <a class="btn" href="{% url 'schedule_print' %}?date={{ day|date:'Y-m-d' }}" title="Лист приёмов по врачам">🖨</a>
   <a class="btn primary" href="{% url 'appointment_new' %}?date={{ day|date:'Y-m-d' }}">+ Новая запись</a>
 </div>
 
@@ -39,25 +40,81 @@
     {% for d in doctors %}
       <div class="head" style="grid-column:{{ forloop.counter|add:1 }};grid-row:1;border-top:4px solid {{ d.color }}">
         {{ d.short_name }}<span class="spec">{{ d.specialty }}</span>
+        {% if d.day_absence %}<span class="off-note">{{ d.day_absence.reason }} до {{ d.day_absence.date_to|date:"d.m" }}</span>
+        {% elif d.day_hours is None %}<span class="off-note">выходной</span>{% endif %}
       </div>
     {% endfor %}
     {% for t in time_rows %}
       <div class="time" style="grid-column:1;grid-row:{{ t.row }}">{{ t.time|time:"H:i" }}</div>
     {% endfor %}
     {% for c in cells %}
-      <a class="cell" style="grid-column:{{ c.col }};grid-row:{{ c.row }}"
+      <a class="cell{% if c.off %} off{% endif %}" style="grid-column:{{ c.col }};grid-row:{{ c.row }}"
+         data-doctor="{{ c.doctor.pk }}" data-time="{{ c.time|time:'H:i' }}"
          href="{% url 'appointment_new' %}?date={{ day|date:'Y-m-d' }}&time={{ c.time|time:'H:i' }}&doctor={{ c.doctor.pk }}"
          title="Записать к {{ c.doctor.short_name }} на {{ c.time|time:'H:i' }}"></a>
     {% endfor %}
     {% for b in blocks %}
       <a class="appt {{ b.a.status }}" href="{% url 'appointment_edit' b.a.pk %}"
-         style="grid-column:{{ b.col }};grid-row:{{ b.row }} / span {{ b.span }}">
+         style="grid-column:{{ b.col }};grid-row:{{ b.row }} / span {{ b.span }}"
+         {% if b.movable %}draggable="true" data-id="{{ b.a.pk }}"{% endif %}
+         title="{{ b.a.patient.full_name }}{% if b.a.patient.alerts %} — ⚠ {{ b.a.patient.alerts }}{% endif %}{% if b.movable %} · можно перетащить{% endif %}">
         <span class="t">{{ b.a.start_time|time:"H:i" }}{% if b.paid %} <span class="paid">✓</span>{% endif %}{% if b.course_label %} <span class="c">· {{ b.course_label }}</span>{% endif %}</span>
-        <span class="n">{{ b.a.patient.last_name }} {{ b.a.patient.first_name|slice:":1" }}.</span>
+        <span class="n">{% if b.a.patient.alerts %}<span class="warn">⚠</span> {% endif %}{{ b.a.patient.last_name }} {{ b.a.patient.first_name|slice:":1" }}.</span>
         {% if b.span > 1 %}<span class="s">{{ b.a.service.name|default:b.a.note }}</span>{% endif %}
       </a>
     {% endfor %}
   </div>
 </div>
+<form id="csrf-holder" style="display:none">{% csrf_token %}</form>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Перенос записи: перетащите запись на пустую клетку (другое время или другой врач).
+(function () {
+  const sched = document.querySelector('.sched');
+  if (!sched) return;
+  const day = '{{ day|date:"Y-m-d" }}';
+  let dragId = null;
+  sched.querySelectorAll('.appt[draggable=true]').forEach(function (el) {
+    el.addEventListener('dragstart', function (e) {
+      dragId = el.dataset.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragId);
+      setTimeout(() => sched.classList.add('dragging'), 0);  // клетки под записями тоже принимают
+    });
+    el.addEventListener('dragend', function () {
+      sched.classList.remove('dragging'); dragId = null;
+      sched.querySelectorAll('.cell.drop').forEach(c => c.classList.remove('drop'));
+    });
+  });
+  sched.querySelectorAll('.cell').forEach(function (cell) {
+    cell.addEventListener('dragover', function (e) { if (dragId) { e.preventDefault(); cell.classList.add('drop'); } });
+    cell.addEventListener('dragleave', () => cell.classList.remove('drop'));
+    cell.addEventListener('drop', async function (e) {
+      e.preventDefault();
+      cell.classList.remove('drop');
+      const id = dragId;
+      if (!id) return;
+      await move(id, cell.dataset.doctor, cell.dataset.time, false);
+    });
+  });
+  async function move(id, doctor, time, force) {
+    const fd = new FormData();
+    fd.append('csrfmiddlewaretoken', document.querySelector('#csrf-holder input').value);
+    fd.append('doctor', doctor); fd.append('time', time); fd.append('date', day);
+    if (force) fd.append('force', '1');
+    const r = await fetch('/appointments/' + id + '/move/', {method: 'POST', body: fd, credentials: 'same-origin'});
+    if (!r.ok) { alert('Не удалось перенести (возможно, истёк вход). Обновите страницу.'); return; }
+    const data = await r.json();
+    if (data.ok) { location.reload(); return; }
+    if (data.outside && !force) {
+      if (confirm(data.error + '\n\nВсё равно перенести?')) return move(id, doctor, time, true);
+      return;
+    }
+    alert(data.error || 'Не удалось перенести запись.');
+  }
+})();
+</script>
 {% endblock %}

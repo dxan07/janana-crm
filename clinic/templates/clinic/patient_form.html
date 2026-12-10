@@ -19,6 +19,7 @@
     {% with f=form.benefit %}{% include "clinic/_field.html" %}{% endwith %}
     {% with f=form.address full=1 %}{% include "clinic/_field.html" %}{% endwith %}
     {% with f=form.guardian full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    {% with f=form.alerts full=1 %}{% include "clinic/_field.html" %}{% endwith %}
     {% with f=form.notes full=1 %}{% include "clinic/_field.html" %}{% endwith %}
   </div>
   <p class="muted small">Дата рождения и пол заполнятся из ИИН автоматически, если их оставить пустыми.</p>

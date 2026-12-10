@@ -1,0 +1,68 @@
+{% extends "clinic/base.html" %}
+{% block title %}Закрытие смены — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Закрытие смены</h1><div class="muted">{{ day|date:"l, j E Y" }}</div></div>
+  <div class="spacer"></div>
+  <form method="get"><input type="date" name="date" value="{{ day|date:'Y-m-d' }}" onchange="this.form.submit()" style="width:160px"></form>
+  <a class="btn" href="{% url 'sale_list' %}?date={{ day|date:'Y-m-d' }}">← Касса</a>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Наличные по программе</h2>
+    <table class="list"><tbody>
+      <tr><td>Наличными по чекам</td><td class="right">+{{ nums.cash_in|floatformat:"0g" }} ₸</td></tr>
+      <tr><td>Наличные доплаты долгов</td><td class="right">+{{ nums.debt_cash_in|floatformat:"0g" }} ₸</td></tr>
+      <tr><td>Выдано по возвратам</td><td class="right">−{{ nums.cash_out|floatformat:"0g" }} ₸</td></tr>
+      <tr><td><b>Итого за день</b></td><td class="right"><b>{{ nums.net|floatformat:"0g" }} ₸</b></td></tr>
+    </tbody></table>
+    <p class="muted small">Безналичные для сверки с терминалом и Kaspi: Kaspi {{ nums.kaspi|floatformat:"0g" }} ₸ · карта {{ nums.card|floatformat:"0g" }} ₸ · перевод {{ nums.bank|floatformat:"0g" }} ₸ (чеки и доплаты долгов за день).</p>
+  </div>
+
+  <form method="post" class="card">{% csrf_token %}
+    <input type="hidden" name="date" value="{{ day|date:'Y-m-d' }}">
+    <h2>Сверка</h2>
+    <div class="form-grid">
+      <div class="field"><label for="opening">Размен на начало смены, ₸</label><input type="number" min="0" step="1" name="opening_cash" id="opening" value="0"></div>
+      <div class="field"><label for="counted">Посчитано в кассе, ₸</label><input type="number" min="0" step="1" name="counted" id="counted" required></div>
+      <div class="field full"><label for="comment">Комментарий</label><input type="text" name="comment" id="comment" maxlength="255" placeholder="Например: сдано директору 100 000"></div>
+    </div>
+    <div class="muted">Должно быть: <b id="expected">{{ nums.net|floatformat:"0u" }}</b> ₸ · расхождение: <b id="diff">—</b></div>
+    <button class="btn primary" type="submit" style="margin-top:12px">Закрыть смену</button>
+  </form>
+</div>
+
+{% if shifts %}
+<div class="card" style="margin-top:var(--gap)">
+  <h2>Закрытия за этот день</h2>
+  <table class="list">
+    <thead><tr><th>Когда</th><th>Кассир</th><th class="right">Должно</th><th class="right">Посчитано</th><th class="right">Расхождение</th><th>Комментарий</th></tr></thead>
+    <tbody>{% for s in shifts %}
+      <tr><td>{{ s.created_at|date:"H:i" }}</td><td>{{ s.created_by.username|default:"" }}</td>
+        <td class="right">{{ s.expected|floatformat:"0g" }}</td><td class="right">{{ s.counted|floatformat:"0g" }}</td>
+        <td class="right">{% if s.difference %}<span class="badge refunded">{{ s.difference|floatformat:"0g" }}</span>{% else %}<span class="badge done">0</span>{% endif %}</td>
+        <td class="small">{{ s.comment }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</div>
+{% endif %}
+{{ nums.net|floatformat:"0u"|json_script:"net" }}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const net = parseFloat(JSON.parse(document.getElementById('net').textContent)) || 0;
+  const op = document.getElementById('opening'), cnt = document.getElementById('counted');
+  function upd() {
+    const exp = net + (parseFloat(op.value) || 0);
+    document.getElementById('expected').textContent = Math.round(exp).toLocaleString('ru-RU');
+    const c = parseFloat(cnt.value);
+    document.getElementById('diff').textContent = isNaN(c) ? '—' : Math.round(c - exp).toLocaleString('ru-RU') + ' ₸';
+  }
+  [op, cnt].forEach(el => el.addEventListener('input', upd));
+  upd();
+})();
+</script>
+{% endblock %}
