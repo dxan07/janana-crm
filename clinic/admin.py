@@ -1,7 +1,7 @@
 from django.contrib import admin
 
-from .models import (AuditLog, Certificate, CertificateTemplate, ClinicSettings, Doctor, Patient,
-                     Sale, SaleItem, Service, log)
+from .models import (AuditLog, Certificate, CertificateTemplate, ClinicSettings, Course, Doctor,
+                     Patient, Refund, Sale, SaleItem, Service, log)
 
 
 class LoggedAdmin(admin.ModelAdmin):
@@ -76,6 +76,40 @@ class SaleAdmin(admin.ModelAdmin):
         return False
 
     def has_add_permission(self, request):
+        return False
+
+
+@admin.register(Course)
+class CourseAdmin(admin.ModelAdmin):
+    """Курсы оформляются и закрываются на ресепшене; здесь — только просмотр."""
+
+    list_display = ("created_at", "patient", "name", "sessions_total", "discount_percent", "payment",
+                    "status", "sale")
+    list_filter = ("status", "payment", "created_at")
+    search_fields = ("patient__search", "name")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Refund)
+class RefundAdmin(admin.ModelAdmin):
+    list_display = ("created_at", "sale", "amount", "method", "reason", "created_by")
+    list_filter = ("method", "created_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
         return False
 
 

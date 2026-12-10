@@ -1,8 +1,11 @@
+from decimal import Decimal
+
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
+from django.core.validators import MaxValueValidator, MinValueValidator
 
 from .iin import parse_iin
-from .models import Appointment, Certificate, Doctor, Patient, Service
+from .models import Appointment, Certificate, Course, Doctor, Patient, Service
 
 
 class DateInput(forms.DateInput):
@@ -99,11 +102,13 @@ class QuickPatientForm(forms.Form):
 class AppointmentForm(forms.ModelForm):
     patient = forms.ModelChoiceField(queryset=Patient.objects.all(), required=False,
                                      widget=forms.HiddenInput)
+    course = forms.ModelChoiceField(queryset=Course.objects.all(), required=False,
+                                    widget=forms.HiddenInput)
 
     class Meta:
         model = Appointment
         fields = ["patient", "doctor", "service", "date", "start_time", "duration_min",
-                  "status", "source", "note"]
+                  "status", "source", "note", "course"]
         widgets = {"date": DateInput(), "start_time": TimeInput()}
 
     def __init__(self, *args, **kwargs):
@@ -133,6 +138,69 @@ class AppointmentForm(forms.ModelForm):
                 if start_m < a_end and a_start < end_m:
                     raise forms.ValidationError(
                         f"У врача в это время уже есть запись: {a.start_time:%H:%M} — {a.patient}.")
+        self._check_course(data)
+        return data
+
+    def _check_course(self, data):
+        course = data.get("course")
+        if not course:
+            return
+        patient = data.get("patient")
+        if patient and patient.pk != course.patient_id:
+            raise forms.ValidationError("Этот курс оформлен на другого пациента.")
+        same_course = self.instance.pk and self.instance.course_id == course.pk
+        if not course.is_active and not same_course:
+            raise forms.ValidationError(f"Курс уже {course.get_status_display().lower()} — новые сеансы не записать.")
+        if data.get("status") in Appointment.NOT_COUNTED:
+            return
+        taken = course.appointments.exclude(status__in=Appointment.NOT_COUNTED)
+        if self.instance.pk:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.count() >= course.sessions_total:
+            raise forms.ValidationError(
+                f"Все {course.sessions_total} сеансов курса уже записаны или пройдены.")
+
+
+class CourseForm(forms.ModelForm):
+    class Meta:
+        model = Course
+        fields = ["service", "name", "doctor", "sessions_total", "price", "discount_percent",
+                  "payment", "note"]
+        widgets = {"payment": forms.RadioSelect}
+        help_texts = {
+            "name": "Если пусто — возьмётся название услуги.",
+            "price": "Подставляется из прайса, можно изменить.",
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["service"].queryset = Service.objects.filter(is_active=True, kind=Service.KIND_SERVICE)
+        self.fields["service"].required = True
+        self.fields["doctor"].queryset = Doctor.objects.filter(is_active=True)
+        self.fields["doctor"].required = False
+        self.fields["name"].required = False
+        self.fields["price"].required = False
+        self.fields["sessions_total"].min_value = 1
+        self.fields["sessions_total"].validators.append(MinValueValidator(1))
+        self.fields["sessions_total"].validators.append(MaxValueValidator(100))
+        self.fields["discount_percent"].validators.append(MinValueValidator(0))
+        self.fields["discount_percent"].validators.append(MaxValueValidator(100))
+
+    def clean_discount_percent(self):
+        value = self.cleaned_data.get("discount_percent") or Decimal(0)
+        # Касса принимает скидку целыми процентами — пусть курс совпадает с чеком.
+        if value != value.to_integral_value():
+            raise forms.ValidationError("Скидка — целое число процентов.")
+        return value
+
+    def clean(self):
+        data = super().clean()
+        service = data.get("service")
+        if service:
+            if not data.get("name"):
+                data["name"] = service.name
+            if data.get("price") in (None, ""):
+                data["price"] = service.price
         return data
 
 

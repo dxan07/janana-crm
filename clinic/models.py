@@ -150,9 +150,14 @@ class Appointment(models.Model):
     status = models.CharField("Статус", max_length=12, choices=STATUS_CHOICES, default=STATUS_BOOKED)
     source = models.CharField("Откуда запись", max_length=10, choices=SOURCE_CHOICES, default="call")
     note = models.CharField("Комментарий", max_length=255, blank=True)
+    course = models.ForeignKey("Course", verbose_name="Курс", on_delete=models.PROTECT,
+                               null=True, blank=True, related_name="appointments")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
                                    null=True, blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # Эти статусы не занимают сеанс курса: пациент его не получил.
+    NOT_COUNTED = (STATUS_CANCELLED, STATUS_NO_SHOW)
 
     class Meta:
         verbose_name = "Запись"
@@ -162,9 +167,27 @@ class Appointment(models.Model):
     def __str__(self):
         return f"{self.date:%d.%m.%Y} {self.start_time:%H:%M} — {self.patient} → {self.doctor.short_name}"
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.course_id:
+            self.course.update_status()
+
     @property
     def is_paid(self):
+        if self.course_id and self.course.is_paid:
+            return True
         return self.sales.filter(status=Sale.STATUS_PAID).exists()
+
+    @property
+    def course_number(self):
+        """Номер сеанса в курсе: 3 — значит третий из N."""
+        if not self.course_id or self.status in self.NOT_COUNTED:
+            return None
+        earlier = self.course.appointments.exclude(status__in=self.NOT_COUNTED).filter(
+            models.Q(date__lt=self.date)
+            | models.Q(date=self.date, start_time__lt=self.start_time)
+            | models.Q(date=self.date, start_time=self.start_time, pk__lt=self.pk))
+        return earlier.count() + 1
 
 
 class Sale(models.Model):
@@ -216,6 +239,18 @@ class Sale(models.Model):
     def discount_total(self):
         return self.subtotal - self.total
 
+    @property
+    def refunded_amount(self):
+        """Сколько вернули частичными возвратами (полный возврат — это status)."""
+        return self.refunds.aggregate(s=models.Sum("amount"))["s"] or Decimal(0)
+
+    @property
+    def net_total(self):
+        """Сколько клиника в итоге получила по чеку."""
+        if self.status == self.STATUS_REFUNDED:
+            return Decimal(0)
+        return self.total - self.refunded_amount
+
     def recalc(self):
         """Пересчитать суммы по позициям и скидке."""
         subtotal = sum((i.line_total for i in self.items.all()), Decimal(0))
@@ -249,6 +284,152 @@ class SaleItem(models.Model):
     @property
     def line_total(self):
         return Decimal(self.price) * self.quantity
+
+
+class Refund(models.Model):
+    """Частичный возврат по чеку, например за непройденные сеансы курса.
+
+    Чек при этом не меняется: возврат — отдельная запись, видна в журнале и отчётах.
+    """
+
+    METHOD_CHOICES = [m for m in Sale.METHOD_CHOICES if m[0] != "mixed"]
+
+    sale = models.ForeignKey(Sale, verbose_name="Чек", on_delete=models.PROTECT, related_name="refunds")
+    amount = models.DecimalField("Сумма возврата, ₸", max_digits=12, decimal_places=0)
+    method = models.CharField("Как вернули", max_length=10, choices=METHOD_CHOICES, default="cash")
+    reason = models.CharField("Причина", max_length=255)
+    created_at = models.DateTimeField("Когда", default=timezone.now, db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто оформил",
+                                   on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Частичный возврат"
+        verbose_name_plural = "Частичные возвраты"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Возврат {self.amount} ₸ по чеку №{self.sale_id}"
+
+
+def _percent_of(amount, percent) -> Decimal:
+    """Скидка в тенге — так же, как в Sale.recalc()."""
+    return (Decimal(amount) * Decimal(percent or 0) / 100).quantize(Decimal("1"))
+
+
+class Course(models.Model):
+    """Курс процедур: абонемент пациента на N сеансов одной услуги со скидкой.
+
+    Сеансы — обычные записи в расписании с полем course.
+    Оплата: сразу за весь курс (один чек, sale) или за каждый визит (цена со скидкой курса).
+    """
+
+    PAY_PREPAID = "prepaid"
+    PAY_PER_VISIT = "per_visit"
+    PAYMENT_CHOICES = [(PAY_PREPAID, "Сразу за весь курс"), (PAY_PER_VISIT, "За каждый визит")]
+    STATUS_ACTIVE = "active"
+    STATUS_DONE = "done"
+    STATUS_CLOSED = "closed"
+    STATUS_CHOICES = [(STATUS_ACTIVE, "Идёт"), (STATUS_DONE, "Пройден"),
+                      (STATUS_CLOSED, "Закрыт досрочно")]
+
+    patient = models.ForeignKey(Patient, verbose_name="Пациент", on_delete=models.PROTECT,
+                                related_name="courses")
+    service = models.ForeignKey(Service, verbose_name="Услуга", on_delete=models.SET_NULL,
+                                null=True, blank=True)
+    name = models.CharField("Название", max_length=255)
+    doctor = models.ForeignKey(Doctor, verbose_name="Врач", on_delete=models.SET_NULL,
+                               null=True, blank=True)
+    sessions_total = models.PositiveIntegerField("Сеансов", default=10)
+    price = models.DecimalField("Цена сеанса по прайсу, ₸", max_digits=12, decimal_places=0)
+    discount_percent = models.DecimalField("Скидка за курс, %", max_digits=5, decimal_places=2, default=0)
+    payment = models.CharField("Оплата", max_length=10, choices=PAYMENT_CHOICES, default=PAY_PREPAID)
+    status = models.CharField("Статус", max_length=10, choices=STATUS_CHOICES, default=STATUS_ACTIVE)
+    sale = models.OneToOneField(Sale, verbose_name="Чек оплаты курса", on_delete=models.SET_NULL,
+                                null=True, blank=True, related_name="course")
+    note = models.CharField("Комментарий", max_length=255, blank=True)
+    close_reason = models.CharField("Причина закрытия", max_length=255, blank=True)
+    closed_at = models.DateTimeField("Закрыт", null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField("Оформлен", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Курс процедур"
+        verbose_name_plural = "Курсы процедур"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Курс «{self.name}» × {self.sessions_total} — {self.patient}"
+
+    def get_absolute_url(self):
+        return reverse("course_detail", args=[self.pk])
+
+    # --- деньги
+    @property
+    def full_price(self):
+        return self.price * self.sessions_total
+
+    @property
+    def total_price(self):
+        """Цена всего курса со скидкой (так же посчитает чек)."""
+        return self.full_price - _percent_of(self.full_price, self.discount_percent)
+
+    @property
+    def session_price(self):
+        """Цена одного сеанса со скидкой — для оплаты за каждый визит."""
+        return self.price - _percent_of(self.price, self.discount_percent)
+
+    @property
+    def is_prepaid(self):
+        return self.payment == self.PAY_PREPAID
+
+    @property
+    def is_paid(self):
+        return self.is_prepaid and self.sale_id is not None and self.sale.status == Sale.STATUS_PAID
+
+    def refund_suggestion(self):
+        """Сколько вернуть за непройденные сеансы: доля от реально оплаченного."""
+        if not self.is_paid:
+            return Decimal(0)
+        unused = self.sessions_total - self.used_count
+        amount = (self.sale.total * unused / self.sessions_total).quantize(Decimal("1"))
+        return min(amount, self.sale.net_total)
+
+    # --- сеансы
+    @property
+    def used_count(self):
+        return self.appointments.filter(status=Appointment.STATUS_DONE).count()
+
+    @property
+    def planned_count(self):
+        """Записаны, но ещё не пройдены."""
+        return self.appointments.exclude(status__in=Appointment.NOT_COUNTED).exclude(
+            status=Appointment.STATUS_DONE).count()
+
+    @property
+    def remaining(self):
+        return max(self.sessions_total - self.used_count, 0)
+
+    @property
+    def free_to_book(self):
+        """Сколько сеансов ещё можно записать (у закрытого курса — ни одного)."""
+        if self.status != self.STATUS_ACTIVE:
+            return 0
+        return max(self.sessions_total - self.used_count - self.planned_count, 0)
+
+    @property
+    def is_active(self):
+        return self.status == self.STATUS_ACTIVE
+
+    def update_status(self):
+        """Курс сам становится «Пройден», когда все сеансы приняты."""
+        if self.status == self.STATUS_ACTIVE and self.used_count >= self.sessions_total:
+            self.status = self.STATUS_DONE
+            self.save(update_fields=["status"])
+        elif self.status == self.STATUS_DONE and self.used_count < self.sessions_total:
+            # Статус сеанса поправили назад — курс снова идёт.
+            self.status = self.STATUS_ACTIVE
+            self.save(update_fields=["status"])
 
 
 class CertificateTemplate(models.Model):

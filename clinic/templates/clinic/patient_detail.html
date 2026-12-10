@@ -10,6 +10,7 @@
   <div class="spacer"></div>
   <a class="btn" href="{% url 'patient_edit' p.pk %}">✎ Изменить</a>
   <a class="btn" href="{% url 'certificate_new' p.pk %}">📄 Справка</a>
+  <a class="btn" href="{% url 'course_new' p.pk %}">🔁 Курс</a>
   <a class="btn gold" href="{% url 'sale_new' %}?patient={{ p.pk }}">💳 Оплата</a>
   <a class="btn primary" href="{% url 'appointment_new' %}?patient={{ p.pk }}">+ Записать</a>
 </div>
@@ -19,6 +20,26 @@
   <div class="tile"><div class="label">Представитель</div><div>{{ p.guardian|default:"—" }}</div></div>
   <div class="tile"><div class="label">Заметки</div><div>{{ p.notes|default:"—"|linebreaksbr }}</div></div>
 </div>
+
+{% if courses %}
+<div class="card mb">
+  <h2>Курсы процедур</h2>
+  <table class="list">
+    <thead><tr><th>Курс</th><th>Оформлен</th><th>Пройдено</th><th>Оплата</th><th>Статус</th></tr></thead>
+    <tbody>
+    {% for c in courses %}
+      <tr>
+        <td><a href="{{ c.get_absolute_url }}">{{ c.name }}</a>{% if c.doctor %} <span class="muted small">· {{ c.doctor.short_name }}</span>{% endif %}</td>
+        <td class="nowrap">{{ c.created_at|date:"d.m.Y" }}</td>
+        <td>{{ c.used_count }} из {{ c.sessions_total }}</td>
+        <td>{% if c.is_prepaid %}{% if c.is_paid %}<span class="badge paid">Оплачен</span>{% else %}<span class="badge refunded">Не оплачен</span>{% endif %}{% else %}за визит{% endif %}</td>
+        <td><span class="badge {{ c.status }}">{{ c.get_status_display }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
 
 <div class="grid grid-2">
   <div class="card">
@@ -30,7 +51,7 @@
         <tr>
           <td class="nowrap"><a href="{% url 'appointment_edit' a.pk %}">{{ a.date|date:"d.m.Y" }} {{ a.start_time|time:"H:i" }}</a></td>
           <td>{{ a.doctor.short_name }}</td>
-          <td>{{ a.service.name|default:"—" }}</td>
+          <td>{{ a.service.name|default:"—" }}{% if a.course_id %} <span class="badge gold">курс</span>{% endif %}</td>
           <td><span class="badge {{ a.status }}">{{ a.get_status_display }}</span></td>
         </tr>
       {% empty %}<tr><td colspan="4" class="muted">Визитов пока нет.</td></tr>{% endfor %}
@@ -47,7 +68,7 @@
           <tr>
             <td class="nowrap"><a href="{% url 'sale_detail' s.pk %}">№{{ s.pk }}</a><br><span class="muted small">{{ s.created_at|date:"d.m.Y" }}</span></td>
             <td class="small">{% for i in s.items.all %}{{ i.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
-            <td class="right nowrap">{{ s.total|floatformat:"0g" }}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}</td>
+            <td class="right nowrap">{{ s.total|floatformat:"0g" }}{% if s.status == "refunded" %}<br><span class="badge refunded">Возврат</span>{% endif %}{% for r in s.refunds.all %}<br><span class="badge refunded">−{{ r.amount|floatformat:"0g" }}</span>{% endfor %}</td>
           </tr>
         {% empty %}<tr><td colspan="3" class="muted">Оплат пока нет.</td></tr>{% endfor %}
         </tbody>

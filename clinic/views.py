@@ -1,6 +1,7 @@
 import datetime
 import re
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login
@@ -14,10 +15,10 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from . import backup
-from .forms import (AppointmentForm, CertificateForm, FirstAdminForm, PatientForm,
+from .forms import (AppointmentForm, CertificateForm, CourseForm, FirstAdminForm, PatientForm,
                     QuickPatientForm)
 from .models import (Appointment, AuditLog, Certificate, CertificateTemplate, ClinicSettings,
-                     Doctor, Patient, Sale, SaleItem, Service, log)
+                     Course, Doctor, Patient, Refund, Sale, SaleItem, Service, log)
 from .roles import GROUP_DIRECTOR, GROUP_RECEPTION, director_required
 
 
@@ -26,6 +27,18 @@ def _parse_date(value, default=None):
         return datetime.date.fromisoformat(value)
     except (TypeError, ValueError):
         return default or timezone.localdate()
+
+
+def _subtract_refunds(totals, refunds):
+    """Частичные возвраты уменьшают итог и сумму по способу, которым вернули деньги.
+
+    Как и полный возврат, возврат учитывается в дне исходного чека.
+    """
+    for r in refunds.values("method").annotate(s=Sum("amount")):
+        totals["total"] -= r["s"]
+        if r["method"] in totals:
+            totals[r["method"]] -= r["s"]
+    return totals
 
 
 def _money(value) -> Decimal:
@@ -77,7 +90,7 @@ def schedule(request):
     n_rows = len(slots)
 
     appts = (Appointment.objects.filter(date=day)
-             .select_related("patient", "doctor", "service")
+             .select_related("patient", "doctor", "service", "course", "course__sale")
              .prefetch_related("sales"))
     doctor_index = {d.pk: i for i, d in enumerate(doctors)}
     blocks = []
@@ -88,8 +101,13 @@ def schedule(request):
         row = min(max((a_m - start_m) // slot, 0), n_rows - 1)
         span = max(1, -(-a.duration_min // slot))
         span = min(span, n_rows - row)
+        paid = any(s.status == Sale.STATUS_PAID for s in a.sales.all())
+        if a.course_id and a.course.is_paid:
+            paid = True  # сеанс оплачен вместе с курсом
         blocks.append({"a": a, "col": doctor_index[a.doctor_id] + 2, "row": row + 2, "span": span,
-                       "paid": any(s.status == Sale.STATUS_PAID for s in a.sales.all())})
+                       "paid": paid,
+                       "course_label": (f"курс {a.course_number}/{a.course.sessions_total}"
+                                        if a.course_id and a.course_number else "")})
 
     active = [a for a in appts if a.status not in (Appointment.STATUS_CANCELLED,)]
     stats = {
@@ -120,10 +138,21 @@ def appointment_form(request, pk=None):
                    "start_time": request.GET.get("time") or "09:00",
                    "doctor": request.GET.get("doctor"),
                    "patient": request.GET.get("patient")}
+    course = None
+    if not instance and request.GET.get("course"):
+        # «Записать сеанс» из карточки курса: пациент, врач и услуга — из курса.
+        course = get_object_or_404(Course.objects.select_related("service"), pk=request.GET["course"])
+        initial.update({"course": course.pk, "patient": course.patient_id,
+                        "doctor": initial.get("doctor") or course.doctor_id,
+                        "service": course.service_id})
+        if course.service:
+            initial["duration_min"] = course.service.duration_min
     form = AppointmentForm(request.POST or None, instance=instance, initial=initial)
     quick = QuickPatientForm(request.POST or None)
     if request.method == "POST" and form.is_valid() and quick.is_valid():
         patient = form.cleaned_data.get("patient")
+        if not patient and form.cleaned_data.get("course"):
+            patient = form.cleaned_data["course"].patient
         if not patient and quick.has_data():
             patient = quick.create_patient()
             log(request.user, "Создан пациент", patient.full_name)
@@ -144,8 +173,21 @@ def appointment_form(request, pk=None):
     pid = (form["patient"].value() or "")
     if str(pid).isdigit():
         patient = Patient.objects.filter(pk=pid).first()
+    cid = form["course"].value() or ""
+    if str(cid).isdigit():
+        course = Course.objects.filter(pk=cid).first()
+    # Подсказка: у пациента есть идущие курсы — можно записать сеанс курса.
+    patient_courses, hint_qs = [], ""
+    if patient and not course and not instance:
+        patient_courses = [c for c in patient.courses.filter(status=Course.STATUS_ACTIVE) if c.free_to_book]
+        # Дата, время и врач переходят в запись сеанса курса.
+        vals = {"date": form["date"].value(), "time": form["start_time"].value(),
+                "doctor": form["doctor"].value()}
+        hint_qs = urlencode({k: v.isoformat() if hasattr(v, "isoformat") else v
+                             for k, v in vals.items() if v})
     return render(request, "clinic/appointment_form.html", {
-        "form": form, "quick": quick, "instance": instance, "patient": patient,
+        "form": form, "quick": quick, "instance": instance, "patient": patient, "course": course,
+        "patient_courses": patient_courses, "hint_qs": hint_qs,
         "services_json": {s.pk: s.duration_min for s in Service.objects.filter(is_active=True)},
     })
 
@@ -155,6 +197,12 @@ def appointment_form(request, pk=None):
 def appointment_status(request, pk):
     appt = get_object_or_404(Appointment, pk=pk)
     status = request.POST.get("status")
+    if (status in dict(Appointment.STATUS_CHOICES) and appt.course_id
+            and appt.status in Appointment.NOT_COUNTED and status not in Appointment.NOT_COUNTED
+            and appt.course.appointments.exclude(status__in=Appointment.NOT_COUNTED).count()
+            >= appt.course.sessions_total):
+        messages.error(request, "Все сеансы курса уже записаны или пройдены — статус не изменён.")
+        status = None
     if status in dict(Appointment.STATUS_CHOICES):
         old = appt.get_status_display()
         appt.status = status
@@ -211,9 +259,101 @@ def patient_detail(request, pk):
     return render(request, "clinic/patient_detail.html", {
         "p": p,
         "appointments": p.appointments.select_related("doctor", "service").order_by("-date", "-start_time")[:100],
-        "sales": p.sales.prefetch_related("items").order_by("-created_at")[:100],
+        "sales": p.sales.prefetch_related("items", "refunds").order_by("-created_at")[:100],
         "certificates": p.certificates.select_related("doctor")[:100],
+        "courses": p.courses.select_related("sale", "doctor"),
     })
+
+
+# ---------------------------------------------------------------- курсы процедур
+
+@login_required
+def course_new(request, patient_pk):
+    patient = get_object_or_404(Patient, pk=patient_pk)
+    form = CourseForm(request.POST or None, initial={"sessions_total": 10, "discount_percent": 0,
+                                                    "payment": Course.PAY_PREPAID})
+    if request.method == "POST" and form.is_valid():
+        course = form.save(commit=False)
+        course.patient = patient
+        course.created_by = request.user
+        course.save()
+        details = (f"{course}: {course.price} ₸ × {course.sessions_total}, скидка {course.discount_percent}%, "
+                   f"итого {course.total_price} ₸, {course.get_payment_display().lower()}")
+        if course.service and course.price != course.service.price:
+            details += f"; цена вручную (в прайсе {course.service.price} ₸)"
+        log(request.user, "Оформлен курс", details)
+        if course.is_prepaid:
+            messages.success(request, "Курс оформлен. Примите оплату за весь курс.")
+            return redirect(f"/cash/new/?course={course.pk}")
+        messages.success(request, "Курс оформлен. Теперь запишите первый сеанс.")
+        return redirect(course)
+    return render(request, "clinic/course_form.html", {
+        "form": form, "patient": patient,
+        "prices_json": {s.pk: {"price": float(s.price), "name": s.name}
+                        for s in Service.objects.filter(is_active=True, kind=Service.KIND_SERVICE)},
+    })
+
+
+@login_required
+def course_detail(request, pk):
+    course = get_object_or_404(Course.objects.select_related("patient", "doctor", "service", "sale"), pk=pk)
+    sessions = course.appointments.select_related("doctor").order_by("date", "start_time", "pk")
+    number = 0
+    rows = []
+    for a in sessions:
+        if a.status not in Appointment.NOT_COUNTED:
+            number += 1
+        rows.append({"a": a, "n": number if a.status not in Appointment.NOT_COUNTED else None})
+    return render(request, "clinic/course_detail.html", {
+        "course": course, "rows": rows, "refund_methods": Refund.METHOD_CHOICES,
+        "refunds": course.sale.refunds.select_related("created_by") if course.sale else [],
+    })
+
+
+@login_required
+@require_POST
+def course_close(request, pk):
+    """Закрыть курс досрочно: будущие сеансы отменяются, за непройденные — возврат."""
+    course = get_object_or_404(Course.objects.select_related("sale"), pk=pk)
+    reason = request.POST.get("reason", "").strip()
+    if not course.is_active:
+        messages.error(request, "Курс уже закрыт.")
+        return redirect(course)
+    if not reason:
+        messages.error(request, "Укажите причину закрытия курса.")
+        return redirect(course)
+    amount = Decimal(0)
+    if course.is_paid:
+        amount = min(_money(request.POST.get("refund_amount")), course.sale.net_total)
+        amount = max(amount, Decimal(0))
+    method = request.POST.get("refund_method", "cash")
+    if method not in dict(Refund.METHOD_CHOICES):
+        method = "cash"
+
+    with transaction.atomic():
+        cancelled = course.appointments.filter(
+            status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CONFIRMED])
+        n_cancelled = cancelled.update(status=Appointment.STATUS_CANCELLED)
+        course.status = Course.STATUS_CLOSED
+        course.close_reason = reason[:255]
+        course.closed_at = timezone.now()
+        course.save(update_fields=["status", "close_reason", "closed_at"])
+        details = f"{course}. Пройдено {course.used_count} из {course.sessions_total}, " \
+                  f"отменено записей: {n_cancelled}. Причина: {reason}"
+        if amount:
+            sale = course.sale
+            if amount == sale.total and not sale.refunds.exists():
+                # Вернули всё — это обычный полный возврат чека.
+                sale.status = Sale.STATUS_REFUNDED
+                sale.refund_reason = f"Закрытие курса: {reason}"[:255]
+                sale.save(update_fields=["status", "refund_reason"])
+            else:
+                Refund.objects.create(sale=sale, amount=amount, method=method, created_by=request.user,
+                                      reason=f"Закрытие курса: {reason}"[:255])
+            details += f". Возврат {amount} ₸ ({dict(Refund.METHOD_CHOICES)[method]}) по чеку №{sale.pk}"
+        log(request.user, "Курс закрыт досрочно", details)
+    messages.success(request, "Курс закрыт." + (f" Возврат {amount:,.0f} ₸.".replace(",", " ") if amount else ""))
+    return redirect(course)
 
 
 # ---------------------------------------------------------------- касса
@@ -227,6 +367,15 @@ def sale_new(request):
     patient = appt.patient if appt else None
     if not patient and request.GET.get("patient"):
         patient = Patient.objects.filter(pk=request.GET["patient"]).first()
+    # Оплата всего курса (курс «сразу за весь курс»).
+    course = None
+    cid = request.POST.get("course") or request.GET.get("course") or ""
+    if cid.isdigit():
+        course = Course.objects.select_related("patient", "service", "sale").filter(pk=cid).first()
+        if course and (not course.is_prepaid or course.is_paid):
+            course = None  # платить за курс не нужно: за визиты или уже оплачен
+        if course:
+            patient = course.patient
 
     errors = []
     if request.method == "POST":
@@ -294,17 +443,33 @@ def sale_new(request):
                         details += f"; скидка {sale.discount_percent}% / {sale.discount_amount} ₸"
                     if manual:
                         details += "; цена вручную: " + ", ".join(manual)
+                    if course:
+                        course.sale = sale
+                        course.save(update_fields=["sale"])
+                        details += f"; оплата курса «{course.name}» × {course.sessions_total}"
                     log(request.user, "Оплата", details)
                     messages.success(request, f"Чек №{sale.pk} на {sale.total:,.0f} ₸ сохранён.".replace(",", " "))
                     return redirect("sale_detail", pk=sale.pk)
 
     initial_items = []
-    if appt and appt.service:
+    default_discount = 10 if patient and patient.benefit else 0
+    appt_course = appt.course if appt and appt.course_id else None
+    if course:
+        initial_items.append({"service": course.service_id or "", "name": f"Курс: {course.name}",
+                              "price": course.price, "qty": course.sessions_total})
+        default_discount = course.discount_percent
+    elif appt_course and appt_course.is_paid:
+        pass  # сеанс уже оплачен в курсе — шаблон предупредит
+    elif appt and appt.service:
         initial_items.append({"service": appt.service.pk, "name": appt.service.name,
                               "price": appt.service.price, "qty": 1})
-    default_discount = 10 if patient and patient.benefit else 0
+        if appt_course:
+            # Курс с оплатой за визит: та же услуга по цене курса со скидкой.
+            initial_items[0]["price"] = appt_course.price
+            default_discount = appt_course.discount_percent
     return render(request, "clinic/sale_form.html", {
-        "appt": appt, "patient": patient, "errors": errors,
+        "appt": appt, "patient": patient, "errors": errors, "course": course, "appt_course": appt_course,
+        "selected_doctor": appt.doctor_id if appt else (course.doctor_id if course else None),
         "services": Service.objects.filter(is_active=True).order_by("kind", "category", "code", "name"),
         "doctors": Doctor.objects.filter(is_active=True),
         "methods": Sale.METHOD_CHOICES, "initial_items": initial_items,
@@ -321,8 +486,12 @@ def sale_list(request):
     totals = paid.aggregate(total=Sum("total"), cash=Sum("paid_cash"), kaspi=Sum("paid_kaspi"),
                             card=Sum("paid_card"), bank=Sum("paid_bank"))
     totals = {k: v or 0 for k, v in totals.items()}
+    _subtract_refunds(totals, Refund.objects.filter(sale__in=paid))
+    sales = sales.prefetch_related("refunds")
     return render(request, "clinic/sale_list.html", {
         "day": day, "sales": sales, "totals": totals, "count": paid.count(),
+        # Деньги, которые вернули из кассы в этот день (в т.ч. по старым чекам).
+        "day_refunds": Refund.objects.filter(created_at__date=day).select_related("sale", "sale__patient"),
         "prev": day - datetime.timedelta(days=1), "next": day + datetime.timedelta(days=1),
     })
 
@@ -330,7 +499,11 @@ def sale_list(request):
 @login_required
 def sale_detail(request, pk):
     sale = get_object_or_404(Sale.objects.select_related("patient", "doctor", "created_by"), pk=pk)
-    return render(request, "clinic/sale_detail.html", {"sale": sale, "clinic": ClinicSettings.load()})
+    return render(request, "clinic/sale_detail.html", {
+        "sale": sale, "clinic": ClinicSettings.load(),
+        "course": Course.objects.filter(sale=sale).first(),
+        "refunds": list(sale.refunds.all()),
+    })
 
 
 @login_required
@@ -338,6 +511,13 @@ def sale_detail(request, pk):
 def sale_refund(request, pk):
     sale = get_object_or_404(Sale, pk=pk)
     reason = request.POST.get("reason", "").strip()
+    course = Course.objects.filter(sale=sale).first()
+    if course:
+        messages.error(request, "Это оплата курса: возврат оформляется кнопкой «Закрыть курс» в карточке курса.")
+        return redirect(course)
+    if sale.refunds.exists():
+        messages.error(request, "По чеку уже был частичный возврат — полный возврат не оформить.")
+        return redirect("sale_detail", pk=pk)
     if not reason:
         messages.error(request, "Укажите причину возврата.")
     elif sale.status == Sale.STATUS_PAID:
@@ -422,9 +602,15 @@ def _report_data(start, end):
     agg = sales.aggregate(total=Sum("total"), cash=Sum("paid_cash"), kaspi=Sum("paid_kaspi"),
                           card=Sum("paid_card"), bank=Sum("paid_bank"), n=Count("id"))
     agg = {k: v or 0 for k, v in agg.items()}
+    # Частичные возвраты (курсы) вычитаем из выручки чека — в его дне, у его врача.
+    part_refunds = Refund.objects.filter(sale__in=sales)
+    _subtract_refunds(agg, part_refunds)
 
     by_day = {d["created_at__date"]: d["s"] for d in
               sales.values("created_at__date").annotate(s=Sum("total"))}
+    for r in part_refunds.values("sale__created_at__date").annotate(s=Sum("amount")):
+        key = r["sale__created_at__date"]
+        by_day[key] = by_day.get(key, 0) - r["s"]
     days, values = [], []
     d = start
     while d <= end:
@@ -432,8 +618,12 @@ def _report_data(start, end):
         values.append(float(by_day.get(d, 0)))
         d += datetime.timedelta(days=1)
 
-    by_doctor = list(sales.values("doctor__full_name").annotate(s=Sum("total"), n=Count("id"))
-                     .order_by("-s"))
+    by_doctor = list(sales.values("doctor__full_name").annotate(s=Sum("total"), n=Count("id")))
+    doctor_refunds = {r["sale__doctor__full_name"]: r["s"] for r in
+                      part_refunds.values("sale__doctor__full_name").annotate(s=Sum("amount"))}
+    for row in by_doctor:
+        row["s"] -= doctor_refunds.get(row["doctor__full_name"], 0)
+    by_doctor.sort(key=lambda r: r["s"], reverse=True)
     items = SaleItem.objects.filter(sale__in=sales)
     by_service = []
     for row in items.values("name").annotate(q=Sum("quantity")).order_by("-q")[:15]:
@@ -452,10 +642,14 @@ def _report_data(start, end):
     }
     refunds = Sale.objects.filter(status=Sale.STATUS_REFUNDED, created_at__date__gte=start,
                                   created_at__date__lte=end).aggregate(s=Sum("total"), n=Count("id"))
+    part = part_refunds.aggregate(s=Sum("amount"), n=Count("id"))
     avg = (agg["total"] / agg["n"]) if agg["n"] else 0
+    courses = Course.objects.filter(created_at__date__gte=start, created_at__date__lte=end)
     return {"agg": agg, "days": days, "values": values, "by_doctor": by_doctor,
             "by_service": by_service, "appt_stats": appt_stats, "avg": avg,
-            "refunds": {"s": refunds["s"] or 0, "n": refunds["n"]}}
+            "refunds": {"s": (refunds["s"] or 0) + (part["s"] or 0), "n": refunds["n"] + part["n"]},
+            "courses": {"n": courses.count(),
+                        "closed": courses.filter(status=Course.STATUS_CLOSED).count()}}
 
 
 @director_required
@@ -517,7 +711,7 @@ def reports_export(request):
 
     ws4 = wb.create_sheet("Чеки")
     ws4.append(["№", "Дата", "Пациент", "Врач", "Позиции", "Способ", "Скидка %", "Скидка ₸", "Итого ₸",
-                "Статус", "Кассир"])
+                "Статус", "Возвращено частично ₸", "Кассир"])
     for c in ws4[1]:
         c.font = bold
     for s in (Sale.objects.filter(created_at__date__gte=start, created_at__date__lte=end)
@@ -527,7 +721,7 @@ def reports_export(request):
                     s.patient.full_name if s.patient else "", s.doctor.full_name if s.doctor else "",
                     "; ".join(f"{i.name} × {i.quantity} = {i.line_total}" for i in s.items.all()),
                     s.get_method_display(), float(s.discount_percent), float(s.discount_amount),
-                    float(s.total), s.get_status_display(),
+                    float(s.total), s.get_status_display(), float(s.refunded_amount),
                     s.created_by.get_username() if s.created_by else ""])
     ws4.column_dimensions["C"].width = 30
     ws4.column_dimensions["E"].width = 50

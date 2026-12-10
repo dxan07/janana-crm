@@ -7,7 +7,7 @@
     {% if instance %}<div class="muted">{{ instance.date|date:"j E Y" }}, {{ instance.start_time|time:"H:i" }} · {{ instance.doctor }} · <span class="badge {{ instance.status }}">{{ instance.get_status_display }}</span>{% if instance.is_paid %} <span class="badge paid">Оплачено</span>{% endif %}</div>{% endif %}
   </div>
   <div class="spacer"></div>
-  <a class="btn" href="/?date={% if instance %}{{ instance.date|date:'Y-m-d' }}{% else %}{{ form.date.value|default:'' }}{% endif %}">← К расписанию</a>
+  <a class="btn" href="/?date={% if instance %}{{ instance.date|date:'Y-m-d' }}{% else %}{{ form.date.value|date:'Y-m-d'|default:form.date.value|default:'' }}{% endif %}">← К расписанию</a>
 </div>
 
 {% if instance %}
@@ -34,7 +34,17 @@
 <form method="post" class="grid grid-2">{% csrf_token %}
   <div class="card">
     <h2>Пациент</h2>
-    {{ form.patient }}
+    {{ form.patient }}{{ form.course }}
+    {% if course %}
+      <div class="info">🔁 Сеанс курса <a href="{{ course.get_absolute_url }}">«{{ course.name }}»</a>
+        {% if instance and instance.course_number %}— №{{ instance.course_number }} из {{ course.sessions_total }}{% else %}— пройдено {{ course.used_count }} из {{ course.sessions_total }}, можно записать ещё {{ course.free_to_book }}{% endif %}.
+        {% if course.is_paid %}Оплачен вместе с курсом.{% elif not course.is_prepaid %}Оплата за визит по цене курса: {{ course.session_price|floatformat:"0g" }} ₸.{% else %}<b>Курс ещё не оплачен.</b>{% endif %}
+      </div>
+    {% endif %}
+    {% for c in patient_courses %}
+      <div class="info">У пациента идёт курс «{{ c.name }}» ({{ c.used_count }} из {{ c.sessions_total }}).
+        <a href="{% url 'appointment_new' %}?course={{ c.pk }}&{{ hint_qs }}">Записать как сеанс курса →</a></div>
+    {% endfor %}
     {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
     {% for e in quick.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
     <div class="search-box field">

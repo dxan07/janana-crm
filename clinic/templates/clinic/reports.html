@@ -46,7 +46,8 @@
       <thead><tr><th>Врач</th><th class="right">Чеков</th><th class="right">Выручка, ₸</th></tr></thead>
       <tbody>{% for r in by_doctor %}<tr><td>{{ r.doctor__full_name|default:"Без врача" }}</td><td class="right">{{ r.n }}</td><td class="right">{{ r.s|floatformat:"0g" }}</td></tr>{% empty %}<tr><td colspan="3" class="muted">Нет данных.</td></tr>{% endfor %}</tbody>
     </table>
-    {% if refunds.n %}<p class="muted small">Возвратов: {{ refunds.n }} на {{ refunds.s|floatformat:"0g" }} ₸ (в выручку не входят).</p>{% endif %}
+    {% if refunds.n %}<p class="muted small">Возвратов (полных и частичных): {{ refunds.n }} на {{ refunds.s|floatformat:"0g" }} ₸ (в выручку не входят).</p>{% endif %}
+    {% if courses.n %}<p class="muted small">Оформлено курсов процедур: {{ courses.n }}{% if courses.closed %}, из них закрыто досрочно: {{ courses.closed }}{% endif %}.</p>{% endif %}
   </div>
 </div>
 {{ chart|json_script:"chart-data" }}

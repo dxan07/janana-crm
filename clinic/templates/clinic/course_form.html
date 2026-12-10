@@ -1,0 +1,74 @@
+{% extends "clinic/base.html" %}
+{% block title %}Новый курс — {{ patient }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Новый курс процедур</h1><div class="muted">{{ patient.full_name }}{% if patient.phone %} · {{ patient.phone }}{% endif %}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{{ patient.get_absolute_url }}">← Карточка</a>
+</div>
+
+<form method="post" class="grid grid-2">{% csrf_token %}
+  <div class="card">
+    <h2>Курс</h2>
+    {% for e in form.non_field_errors %}<div class="alert">{{ e }}</div>{% endfor %}
+    <div class="form-grid">
+      {% with f=form.service full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.name full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.doctor full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.sessions_total %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.price %}{% include "clinic/_field.html" %}{% endwith %}
+      {% with f=form.discount_percent %}{% include "clinic/_field.html" %}{% endwith %}
+      <div class="field radio-row full">
+        <label>{{ form.payment.label }}</label>
+        {{ form.payment }}
+        {% for e in form.payment.errors %}<div class="err">{{ e }}</div>{% endfor %}
+      </div>
+      {% with f=form.note full=1 %}{% include "clinic/_field.html" %}{% endwith %}
+    </div>
+  </div>
+  <div class="card">
+    <h2>Стоимость</h2>
+    <div class="muted">Без скидки: <span id="full">0</span> ₸ · скидка: <span id="disc">0</span> ₸</div>
+    <div class="total-box"><span id="total">0</span> ₸</div>
+    <div class="muted">Один сеанс со скидкой: <b id="one">0</b> ₸</div>
+    <p class="muted small" id="hint-prepaid">После сохранения откроется касса: пациент оплачивает весь курс одним чеком. Сеансы курса потом не надо оплачивать.</p>
+    <p class="muted small" id="hint-visit" style="display:none">Пациент платит за каждый сеанс отдельно — касса сама подставит цену со скидкой курса.</p>
+    <button class="btn primary" type="submit" style="margin-top:10px">Оформить курс</button>
+  </div>
+</form>
+{{ prices_json|json_script:"svc-prices" }}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const fmt = n => Math.round(n).toLocaleString('ru-RU');
+  const prices = JSON.parse(document.getElementById('svc-prices').textContent);
+  const svc = document.getElementById('id_service'), price = document.getElementById('id_price');
+  const n = document.getElementById('id_sessions_total'), disc = document.getElementById('id_discount_percent');
+  // Округление как в кассе (Python Decimal.quantize — «банковское»): разница максимум 1 ₸ в подсказке.
+  function recalc() {
+    const p = parseFloat(price.value) || 0, q = parseInt(n.value) || 0, d = parseFloat(String(disc.value).replace(',', '.')) || 0;
+    const full = p * q, off = Math.round(full * d / 100);
+    document.getElementById('full').textContent = fmt(full);
+    document.getElementById('disc').textContent = fmt(off);
+    document.getElementById('total').textContent = fmt(full - off);
+    document.getElementById('one').textContent = fmt(p - Math.round(p * d / 100));
+  }
+  svc.addEventListener('change', function () {
+    const s = prices[svc.value];
+    if (s) price.value = s.price;
+    recalc();
+  });
+  [price, n, disc].forEach(el => el.addEventListener('input', recalc));
+  document.querySelectorAll('input[name=payment]').forEach(r => r.addEventListener('change', function () {
+    document.getElementById('hint-prepaid').style.display = this.value === 'prepaid' ? 'block' : 'none';
+    document.getElementById('hint-visit').style.display = this.value === 'per_visit' ? 'block' : 'none';
+  }));
+  const checked = document.querySelector('input[name=payment]:checked');
+  if (checked) checked.dispatchEvent(new Event('change'));
+  if (!price.value && prices[svc.value]) price.value = prices[svc.value].price;
+  recalc();
+})();
+</script>
+{% endblock %}

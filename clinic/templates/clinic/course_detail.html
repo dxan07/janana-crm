@@ -1,0 +1,95 @@
+{% extends "clinic/base.html" %}
+{% block title %}Курс «{{ course.name }}» — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div>
+    <h1>Курс: {{ course.name }}</h1>
+    <div class="muted"><a href="{{ course.patient.get_absolute_url }}">{{ course.patient.full_name }}</a>
+      · оформлен {{ course.created_at|date:"d.m.Y" }}
+      · <span class="badge {{ course.status }}">{{ course.get_status_display }}</span></div>
+  </div>
+  <div class="spacer"></div>
+  <a class="btn" href="{{ course.patient.get_absolute_url }}">← Карточка</a>
+  {% if course.is_prepaid and not course.is_paid and course.is_active %}
+    <a class="btn gold" href="{% url 'sale_new' %}?course={{ course.pk }}">💳 Оплатить курс</a>
+  {% endif %}
+  {% if course.is_active and course.free_to_book %}
+    <a class="btn primary" href="{% url 'appointment_new' %}?course={{ course.pk }}">+ Записать сеанс</a>
+  {% endif %}
+</div>
+
+{% if course.is_prepaid and not course.is_paid and course.is_active %}
+  <div class="alert">Курс ещё не оплачен{% if course.sale %} (чек №{{ course.sale.pk }} — возврат){% endif %}. Примите оплату, иначе сеансы будут показываться как неоплаченные.</div>
+{% endif %}
+
+<div class="grid grid-4 mb">
+  <div class="tile accent"><div class="label">Пройдено сеансов</div><div class="value">{{ course.used_count }} из {{ course.sessions_total }}</div>
+    <div class="progress"><span style="width:{% widthratio course.used_count course.sessions_total 100 %}%"></span></div></div>
+  <div class="tile"><div class="label">Записано, ещё впереди</div><div class="value">{{ course.planned_count }}</div></div>
+  <div class="tile"><div class="label">Можно записать ещё</div><div class="value gold">{{ course.free_to_book }}</div></div>
+  <div class="tile"><div class="label">{% if course.is_prepaid %}Стоимость курса, ₸{% else %}Сеанс со скидкой, ₸{% endif %}</div>
+    <div class="value">{% if course.is_prepaid %}{{ course.total_price|floatformat:"0g" }}{% else %}{{ course.session_price|floatformat:"0g" }}{% endif %}</div></div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Сеансы</h2>
+    <table class="list">
+      <thead><tr><th>№</th><th>Дата</th><th>Врач</th><th>Статус</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr>
+          <td>{{ r.n|default:"—" }}</td>
+          <td class="nowrap"><a href="{% url 'appointment_edit' r.a.pk %}">{{ r.a.date|date:"d.m.Y" }} {{ r.a.start_time|time:"H:i" }}</a></td>
+          <td>{{ r.a.doctor.short_name }}</td>
+          <td><span class="badge {{ r.a.status }}">{{ r.a.get_status_display }}</span></td>
+        </tr>
+      {% empty %}<tr><td colspan="4" class="muted">Сеансов пока нет. Нажмите «Записать сеанс».</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    <p class="muted small">Сеанс засчитывается, когда у записи статус «Принят». «Не пришёл» и «Отменён» сеанс не тратят.</p>
+  </div>
+
+  <div class="grid" style="align-content:start">
+    <div class="card">
+      <h2>Условия</h2>
+      <table class="list">
+        <tbody>
+          <tr><td class="muted">Услуга</td><td>{{ course.service.name|default:course.name }}</td></tr>
+          <tr><td class="muted">Врач</td><td>{{ course.doctor|default:"любой" }}</td></tr>
+          <tr><td class="muted">Цена сеанса по прайсу</td><td>{{ course.price|floatformat:"0g" }} ₸</td></tr>
+          <tr><td class="muted">Скидка за курс</td><td>{{ course.discount_percent|floatformat:"-2" }}%</td></tr>
+          <tr><td class="muted">Оплата</td><td>{{ course.get_payment_display }}
+            {% if course.sale %} · <a href="{% url 'sale_detail' course.sale.pk %}">чек №{{ course.sale.pk }}</a> на {{ course.sale.total|floatformat:"0g" }} ₸{% endif %}</td></tr>
+          {% if course.note %}<tr><td class="muted">Комментарий</td><td>{{ course.note }}</td></tr>{% endif %}
+          {% if course.close_reason %}<tr><td class="muted">Закрыт</td><td>{{ course.closed_at|date:"d.m.Y H:i" }} — {{ course.close_reason }}</td></tr>{% endif %}
+        </tbody>
+      </table>
+      {% for r in refunds %}
+        <div class="info">Возврат {{ r.amount|floatformat:"0g" }} ₸ ({{ r.get_method_display }}) {{ r.created_at|date:"d.m.Y H:i" }} — {{ r.reason }}</div>
+      {% endfor %}
+      {% if course.sale and course.sale.status == "refunded" %}<div class="info">Чек №{{ course.sale.pk }} возвращён полностью: {{ course.sale.refund_reason }}</div>{% endif %}
+    </div>
+
+    {% if course.is_active %}
+    <div class="card">
+      <h2>Закрыть курс досрочно</h2>
+      <p class="muted small">Будущие записи курса отменятся.{% if course.is_paid %} За непройденные сеансы ({{ course.remaining }} из {{ course.sessions_total }}) программа предлагает вернуть долю от оплаченного — сумму можно изменить, в том числе на 0.{% endif %}</p>
+      <form method="post" action="{% url 'course_close' course.pk %}">{% csrf_token %}
+        <div class="field"><label for="reason">Причина (обязательно)</label><input type="text" name="reason" id="reason" required></div>
+        {% if course.is_paid %}
+        <div class="form-grid">
+          <div class="field"><label for="refund_amount">Вернуть, ₸</label><input type="number" min="0" max="{{ course.sale.net_total|floatformat:'0u' }}" step="1" name="refund_amount" id="refund_amount" value="{{ course.refund_suggestion|floatformat:'0u' }}"></div>
+          <div class="field"><label for="refund_method">Как вернуть</label>
+            <select name="refund_method" id="refund_method">
+              {% for v, l in refund_methods %}<option value="{{ v }}" {% if v == course.sale.method %}selected{% endif %}>{{ l }}</option>{% endfor %}
+            </select></div>
+        </div>
+        {% endif %}
+        <button class="btn danger" type="submit" onclick="return confirm('Закрыть курс? Будущие записи курса отменятся.')">Закрыть курс</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -9,6 +9,8 @@ DIRECTOR_PERMS = {
     "clinicsettings": ["view", "change"],
     "patient": ["view", "change"],
     "sale": ["view"],
+    "refund": ["view"],
+    "course": ["view"],
     "certificate": ["view"],
     "auditlog": ["view"],
 }
