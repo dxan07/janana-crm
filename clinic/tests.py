@@ -154,6 +154,30 @@ class FlowTests(TestCase):
             self.assertEqual(self.client.get(url).status_code, 200, url)
 
 
+class SettingsAdminTests(TestCase):
+    """Страницы настроек (админка) открываются и сохраняют изменения."""
+
+    def test_admin_pages_and_price_edit(self):
+        admin = User.objects.create_superuser("root", "", "Pass12345!x")
+        self.client.force_login(admin)
+        svc = Service.objects.get(code="1.4")
+        for url in ["/settings/", "/settings/clinic/service/", f"/settings/clinic/service/{svc.pk}/change/",
+                    "/settings/clinic/doctor/add/", "/settings/clinic/certificatetemplate/",
+                    "/settings/clinic/clinicsettings/", "/settings/auth/user/", "/settings/clinic/auditlog/"]:
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        r = self.client.post(f"/settings/clinic/service/{svc.pk}/change/", {
+            "code": svc.code, "name": svc.name, "category": svc.category, "kind": svc.kind,
+            "unit": svc.unit, "price": "13000", "duration_min": 30, "is_active": "on"})
+        self.assertEqual(r.status_code, 302)
+        svc.refresh_from_db()
+        self.assertEqual(svc.price, 13000)
+        self.assertTrue(AuditLog.objects.filter(details__contains="13000").exists())
+
+    def test_favicon(self):
+        r = self.client.get("/favicon.ico")
+        self.assertIn(r.status_code, (301, 302))
+
+
 class FirstRunTests(TestCase):
     def test_redirects_to_setup_until_admin_created(self):
         r = self.client.get("/")

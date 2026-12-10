@@ -1,4 +1,4 @@
-Django>=5.1,<5.2
+Django>=5.2.8,<6.0
 waitress>=3.0
 openpyxl>=3.1
 pywebview>=5.3 ; sys_platform == "win32"
