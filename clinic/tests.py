@@ -125,6 +125,26 @@ class FlowTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.startswith(b"PK"))  # xlsx = zip
 
+    def test_director_can_edit_settings(self):
+        """Регрессия: страница прайса в настройках падала с ошибкой 500."""
+        self.client.force_login(self.director)
+        for url in ["/settings/", "/settings/clinic/service/", f"/settings/clinic/service/{self.service.pk}/change/",
+                    "/settings/clinic/doctor/", "/settings/clinic/certificatetemplate/",
+                    "/settings/clinic/clinicsettings/", "/settings/clinic/auditlog/"]:
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        # Цену можно поменять прямо в списке прайса.
+        r = self.client.post(f"/settings/clinic/service/{self.service.pk}/change/", {
+            "code": self.service.code, "name": self.service.name, "category": self.service.category,
+            "kind": self.service.kind, "unit": self.service.unit, "price": "13500",
+            "duration_min": 30, "is_active": "on"})
+        self.assertEqual(r.status_code, 302)
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.price, 13500)
+        self.assertTrue(AuditLog.objects.filter(action__startswith="Настройки: изменено").exists())
+        # Ресепшн в настройки не пускает.
+        self.client.force_login(self.reception)
+        self.assertNotEqual(self.client.get("/settings/clinic/service/").status_code, 200)
+
     def test_backup(self):
         import sqlite3
         from unittest import mock

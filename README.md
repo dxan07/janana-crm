@@ -84,7 +84,7 @@ python manage.py test clinic        # тесты
 
 ### Стек
 
-Python 3.12, Django 5.1, SQLite (WAL), waitress, pywebview (Edge WebView2), Chart.js 4 (локально, без интернета), openpyxl, PyInstaller.
+Python 3.12–3.14, Django 5.2 LTS, SQLite (WAL), waitress, pywebview (Edge WebView2), Chart.js 4 (локально, без интернета), openpyxl, PyInstaller.
 
 ### Структура
 
