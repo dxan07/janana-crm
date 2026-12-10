@@ -3,7 +3,6 @@ from django.contrib.auth import views as auth_views
 from django.contrib.staticfiles.views import serve as static_serve
 from django.urls import path, re_path
 from django.views.generic import RedirectView
-from django.views.generic import RedirectView
 
 from clinic import views
 
@@ -41,7 +40,6 @@ urlpatterns = [
     path("log/", views.audit_log, name="audit_log"),
 
     path("settings/", admin.site.urls),
-    path("favicon.ico", RedirectView.as_view(url="/static/clinic/icon.png", permanent=True)),
     path("favicon.ico", RedirectView.as_view(url="/static/clinic/icon.png", permanent=True)),
     # Статика отдаётся самим Django: программа работает только на этом компьютере.
     re_path(r"^static/(?P<path>.*)$", static_serve, {"insecure": True}),
