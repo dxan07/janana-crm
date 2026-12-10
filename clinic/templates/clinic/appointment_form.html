@@ -31,6 +31,7 @@
     {% endif %}
     <a class="btn gold" href="{% url 'sale_new' %}?appointment={{ instance.pk }}">💳 Оплата</a>
     <a class="btn" href="{% url 'certificate_new' instance.patient.pk %}?appointment={{ instance.pk }}">📄 Справка</a>
+    <a class="btn" href="{% url 'appointment_materials' instance.pk %}">🧴 Материалы{% if instance.materials_at %} ✓{% endif %}</a>
     <a class="btn" href="{% url 'patient_detail' instance.patient.pk %}">👤 Карточка</a>
   </div>
 </div>

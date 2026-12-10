@@ -2,54 +2,61 @@
 {% block title %}Склад — JanAna CRM{% endblock %}
 {% block content %}
 <div class="topbar">
-  <div><h1>Склад</h1><div class="muted">Товары и расходники с отметкой «Учитывать на складе» в прайсе</div></div>
+  <div><h1>Склад</h1><div class="muted">Товары и материалы с отметкой «Учитывать на складе» в прайсе</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'stock_moves' %}">Журнал движений</a>
+  {% if director %}<a class="btn" href="{% url 'adjustment_new' %}">Корректировка</a>
+  <a class="btn" href="{% url 'receipt_new' %}?initial=1">Начальные остатки</a>{% endif %}
+  <a class="btn primary" href="{% url 'receipt_new' %}">+ Приход</a>
 </div>
 
-{% if not items %}
-<div class="card mb">
-  <p class="muted" style="margin:0">Пока ни одна позиция не учитывается на складе. В {% if can_settings %}<a href="{% url 'admin:clinic_service_changelist' %}">Настройки → Прайс</a>{% else %}настройках прайса (попросите директора){% endif %} отметьте у товара «Учитывать на складе», потом внесите приход здесь.</p>
-</div>
-{% else %}
-<div class="grid grid-2 mb">
-  <form method="post" class="card">{% csrf_token %}
-    <h2>Приход, списание, инвентаризация</h2>
-    <div class="form-grid">
-      <div class="field full"><label for="s-service">Товар</label>
-        <select name="service" id="s-service" required>{% for s in items %}<option value="{{ s.pk }}">{{ s.name }} (остаток {{ s.left }})</option>{% endfor %}</select></div>
-      <div class="field"><label for="s-kind">Действие</label>
-        <select name="kind" id="s-kind">
-          <option value="in">Приход (+)</option>
-          <option value="writeoff">Списание (−): израсходовано, брак, срок</option>
-          {% if is_director %}<option value="adjust">Инвентаризация: фактический остаток</option>{% endif %}
-        </select></div>
-      <div class="field"><label for="s-qty">Количество</label><input type="number" name="quantity" id="s-qty" min="0" max="100000" step="1" required></div>
-      <div class="field full"><label for="s-comment">Комментарий (для списания — обязательно)</label><input type="text" name="comment" id="s-comment" maxlength="255" placeholder="Например: поставщик, накладная №"></div>
-    </div>
-    <button class="btn primary" type="submit">Сохранить</button>
-  </form>
-  <div class="card">
-    <h2>Остатки</h2>
-    <table class="list">
-      <thead><tr><th>Товар</th><th class="right">Остаток</th></tr></thead>
-      <tbody>{% for s in items %}
-        <tr><td>{{ s.name }} <span class="muted small">{{ s.unit }}</span></td>
-          <td class="right">{% if s.left <= s.min_stock %}<span class="badge refunded">{{ s.left }} — заканчивается</span>{% else %}<b>{{ s.left }}</b>{% endif %}</td></tr>
-      {% endfor %}</tbody>
-    </table>
-  </div>
+{% if alerts.low or alerts.expiring %}
+<div class="alert mb">
+  {% if alerts.low %}<b>Заканчивается:</b> {% for s in alerts.low %}{{ s.name }} ({{ s.left|default:0 }} {{ s.unit }}){% if not forloop.last %}, {% endif %}{% endfor %}.{% endif %}
+  {% if alerts.expiring %}<br><b>Срок годности:</b> {% for b in alerts.expiring %}{{ b.service.name }}{% if b.lot %} (серия {{ b.lot }}){% endif %} — {{ b.remaining }} {{ b.service.unit }} {% if b.expiry < alerts.today %}<b>просрочено {{ b.expiry|date:"d.m.Y" }}</b>{% else %}до {{ b.expiry|date:"d.m.Y" }}{% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}.{% endif %}
 </div>
 {% endif %}
 
-<div class="card">
-  <h2>Последние движения</h2>
+{% if not items %}
+<div class="card mb">
+  <p class="muted" style="margin:0">Пока ни одна позиция не учитывается на складе. В {% if director %}<a href="{% url 'admin:clinic_service_changelist' %}">Настройки → Прайс</a>{% else %}настройках прайса (попросите директора){% endif %} отметьте у товара или материала «Учитывать на складе», затем введите начальные остатки или приход.</p>
+</div>
+{% else %}
+<div class="card mb">
+  <h2>Остатки</h2>
   <table class="list">
-    <thead><tr><th>Когда</th><th>Товар</th><th>Что</th><th class="right">Кол-во</th><th>Комментарий</th><th>Кто</th></tr></thead>
-    <tbody>{% for m in moves %}
-      <tr><td class="nowrap">{{ m.created_at|date:"d.m.Y H:i" }}</td><td>{{ m.service.name }}</td>
-        <td>{{ m.get_kind_display }}{% if m.sale_id %} · <a href="{% url 'sale_detail' m.sale_id %}">чек №{{ m.sale_id }}</a>{% endif %}</td>
-        <td class="right"><b>{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</b></td>
-        <td class="small">{{ m.comment }}</td><td class="muted small">{{ m.created_by.username|default:"" }}</td></tr>
-    {% empty %}<tr><td colspan="6" class="muted">Движений пока нет.</td></tr>{% endfor %}</tbody>
+    <thead><tr><th>Позиция</th><th>Тип</th><th class="right">Остаток</th>{% if director %}<th class="right">Себестоимость ед., ₸</th><th class="right">Стоимость остатка, ₸</th>{% endif %}</tr></thead>
+    <tbody>{% for s in items %}
+      <tr><td><a href="{% url 'stock_moves' %}?service={{ s.pk }}">{{ s.name }}</a></td>
+        <td class="small muted">{{ s.get_kind_display }}</td>
+        <td class="right nowrap">{% if s.left <= s.min_stock %}<span class="badge refunded">{{ s.left }} {{ s.unit }} — мало</span>{% else %}<b>{{ s.left }}</b> {{ s.unit }}{% endif %}</td>
+        {% if director %}<td class="right">{% if s.avg_cost is not None %}{{ s.avg_cost|floatformat:"2g" }}{% elif s.left > 0 %}<span class="muted">нет цены</span>{% else %}—{% endif %}</td>
+        <td class="right">{{ s.value|floatformat:"0g" }}{% if not s.value_known %} <span class="badge" title="Часть партий без закупочной цены">неполн.</span>{% endif %}</td>{% endif %}</tr>
+    {% endfor %}</tbody>
+    {% if director %}<tfoot><tr><td colspan="3"><b>Итого стоимость склада</b></td><td></td><td class="right"><b>{{ total_value|floatformat:"0g" }}</b>{% if not value_known %} <span class="badge">неполн.</span>{% endif %}</td></tr></tfoot>{% endif %}
   </table>
+</div>
+{% endif %}
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Последние приходы</h2>
+    <table class="list">
+      <thead><tr><th>Документ</th><th>Поставщик</th>{% if director %}<th class="right">Сумма</th><th class="right">Долг</th>{% endif %}</tr></thead>
+      <tbody>{% for r in receipts %}
+        <tr><td><a href="{{ r.get_absolute_url }}">{% if r.is_initial %}Нач. остатки{% else %}№{{ r.pk }}{% endif %}</a> <span class="muted small">{{ r.date|date:"d.m.Y" }}</span></td>
+          <td>{{ r.supplier.name|default:"—" }}{% if r.doc_number %} <span class="muted small">накл. {{ r.doc_number }}</span>{% endif %}</td>
+          {% if director %}<td class="right">{{ r.total|floatformat:"0g" }}</td><td class="right">{% if r.debt %}<span class="badge gold">{{ r.debt|floatformat:"0g" }}</span>{% else %}—{% endif %}</td>{% endif %}</tr>
+      {% empty %}<tr><td colspan="4" class="muted">Приходов пока нет.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h2>Корректировки</h2>
+    <table class="list">
+      <tbody>{% for a in adjustments %}
+        <tr><td>{{ a }}</td><td class="small">{{ a.reason }}</td><td class="muted small">{{ a.created_by.username|default:"" }}</td></tr>
+      {% empty %}<tr><td class="muted">Корректировок не было. Остаток меняется только приходом, продажей, расходом на услугу или корректировкой с причиной.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

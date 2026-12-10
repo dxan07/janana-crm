@@ -4,7 +4,7 @@ from django.contrib.staticfiles.views import serve as static_serve
 from django.urls import path, re_path
 from django.views.generic import RedirectView
 
-from clinic import views
+from clinic import views, views_finance, views_stock
 from clinic.auth import ThrottledLoginView
 
 admin.site.site_header = "JanAna clinic — настройки"
@@ -41,7 +41,20 @@ urlpatterns = [
     path("cash/<int:pk>/debt-pay/", views.debt_pay, name="debt_pay"),
     path("cash/close/", views.shift_close, name="shift_close"),
     path("debts/", views.debt_list, name="debt_list"),
-    path("stock/", views.stock, name="stock"),
+    path("stock/", views_stock.stock, name="stock"),
+    path("stock/moves/", views_stock.stock_moves, name="stock_moves"),
+    path("stock/receipts/new/", views_stock.receipt_new, name="receipt_new"),
+    path("stock/receipts/<int:pk>/", views_stock.receipt_detail, name="receipt_detail"),
+    path("stock/receipts/<int:pk>/pay/", views_stock.receipt_pay, name="receipt_pay"),
+    path("stock/adjust/", views_stock.adjustment_new, name="adjustment_new"),
+    path("appointments/<int:pk>/materials/", views_stock.appointment_materials, name="appointment_materials"),
+    path("appointments/<int:pk>/materials/cancel/", views_stock.appointment_materials_cancel,
+         name="appointment_materials_cancel"),
+    path("expenses/", views_stock.expenses, name="expenses"),
+    path("expenses/<int:pk>/cancel/", views_stock.expense_cancel, name="expense_cancel"),
+    path("reports/profit/", views_finance.profit_report, name="profit_report"),
+    path("reports/profit/export/", views_finance.profit_export, name="profit_export"),
+    path("reports/profit/<slug:section>/", views_finance.profit_detail, name="profit_detail"),
 
     path("certificates/<int:pk>/", views.certificate_print, name="certificate_print"),
 

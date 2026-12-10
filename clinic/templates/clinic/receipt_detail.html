@@ -1,0 +1,47 @@
+{% extends "clinic/base.html" %}
+{% block title %}{{ r }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>{{ r }}</h1><div class="muted">Проведён {{ r.created_at|date:"d.m.Y H:i" }}, {{ r.created_by.username|default:"—" }}{% if r.doc_number %} · накладная {{ r.doc_number }}{% endif %}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'stock' %}">← Склад</a>
+</div>
+{% if r.comment %}<div class="info mb">{{ r.comment }}</div>{% endif %}
+<div class="card mb">
+  <table class="list">
+    <thead><tr><th>Позиция</th><th class="right">Пришло</th><th class="right">Осталось</th><th>Серия</th><th>Годен до</th>{% if director %}<th class="right">Цена ед., ₸</th><th class="right">Сумма, ₸</th>{% endif %}</tr></thead>
+    <tbody>{% for b in batches %}
+      <tr><td>{{ b.service.name }}</td><td class="right">{{ b.quantity }} {{ b.service.unit }}</td><td class="right">{{ b.remaining }}</td>
+        <td>{{ b.lot }}</td><td>{{ b.expiry|date:"d.m.Y"|default:"—" }}</td>
+        {% if director %}<td class="right">{% if b.unit_cost is not None %}{{ b.unit_cost|floatformat:"2g" }}{% else %}<span class="muted">нет цены</span>{% endif %}</td>
+        <td class="right">{% if b.unit_cost is not None %}{% widthratio b.unit_cost 1 b.quantity as line %}{{ line|floatformat:"0g" }}{% endif %}</td>{% endif %}</tr>
+    {% endfor %}</tbody>
+    {% if director %}<tfoot><tr><td colspan="6"><b>Итого</b></td><td class="right"><b>{{ r.total|floatformat:"0g" }}</b></td></tr></tfoot>{% endif %}
+  </table>
+</div>
+
+{% if director and not r.is_initial %}
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Оплаты поставщику</h2>
+    <table class="list"><tbody>
+      {% for p in payments %}<tr{% if p.cancelled_at %} class="muted"{% endif %}><td>{{ p.date|date:"d.m.Y" }}</td><td>{{ p.get_method_display }}</td><td class="right">{{ p.amount|floatformat:"0g" }}</td><td class="small">{% if p.cancelled_at %}отменён: {{ p.cancel_reason }}{% else %}{{ p.doc_number }}{% endif %}</td></tr>
+      {% empty %}<tr><td class="muted">Оплат пока не было.</td></tr>{% endfor %}
+      <tr><td colspan="2"><b>{% if r.debt %}Долг поставщику{% else %}Оплачено полностью{% endif %}</b></td><td class="right"><b>{{ r.debt|floatformat:"0g" }}</b></td><td></td></tr>
+    </tbody></table>
+  </div>
+  {% if r.debt %}
+  <form method="post" action="{% url 'receipt_pay' r.pk %}" class="card">{% csrf_token %}
+    <h2>Оплатить поставщику</h2>
+    <div class="form-grid">
+      <div class="field"><label>Сумма, ₸</label><input type="number" name="amount" min="1" step="1" max="{{ r.debt|floatformat:'0u' }}" value="{{ r.debt|floatformat:'0u' }}" required></div>
+      <div class="field"><label>Способ</label><select name="method">{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Дата оплаты</label><input type="date" name="date" value="{{ today|date:'Y-m-d' }}"></div>
+      <div class="field"><label>Платёжка / чек №</label><input type="text" name="doc_number" maxlength="100"></div>
+    </div>
+    <button class="btn gold" type="submit">Записать оплату</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

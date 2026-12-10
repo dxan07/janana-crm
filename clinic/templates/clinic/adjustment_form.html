@@ -1,0 +1,35 @@
+{% extends "clinic/base.html" %}
+{% block title %}Корректировка склада — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Корректировка склада</h1><div class="muted">Остаток не правится «тихо»: каждая корректировка — документ с причиной и автором.</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'stock' %}">← Склад</a>
+</div>
+{% if errors %}<div class="alert mb">{% for e in errors %}{{ e }}<br>{% endfor %}</div>{% endif %}
+<form method="post" class="card">{% csrf_token %}
+  <div class="form-grid">
+    <div class="field"><label for="a-kind">Вид</label><select name="kind" id="a-kind">{% for v, l in kinds %}<option value="{{ v }}" {% if post.kind == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="a-reason">Причина (обязательно)</label><input type="text" name="reason" id="a-reason" maxlength="255" required value="{{ post.reason|default:'' }}" placeholder="Напр.: истёк срок годности; пересчёт 01.12"></div>
+  </div>
+  <p class="muted small" id="hint-w">Списание: сколько единиц списать. Спишутся из партий с ближайшим сроком годности.</p>
+  <p class="muted small" id="hint-i" style="display:none">Инвентаризация: впишите фактический остаток — программа сама посчитает недостачу или излишек.</p>
+  <table class="list">
+    <thead><tr><th>Позиция</th><th class="right">Сейчас по учёту</th><th style="width:160px">Количество</th></tr></thead>
+    <tbody>{% for s in items %}
+      <tr><td>{{ s.name }}</td><td class="right">{{ s.left|default:0 }} {{ s.unit }}</td>
+        <td><input type="hidden" name="line_service" value="{{ s.pk }}"><input type="number" name="line_qty" min="0" step="1" placeholder="—"></td></tr>
+    {% endfor %}</tbody>
+  </table>
+  <p class="muted small">Пустые строки не меняются.</p>
+  <button class="btn primary" type="submit">Провести корректировку</button>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById('a-kind').addEventListener('change', function () {
+  document.getElementById('hint-w').style.display = this.value === 'writeoff' ? 'block' : 'none';
+  document.getElementById('hint-i').style.display = this.value === 'inventory' ? 'block' : 'none';
+});
+</script>
+{% endblock %}

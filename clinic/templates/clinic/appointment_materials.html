@@ -1,0 +1,69 @@
+{% extends "clinic/base.html" %}
+{% block title %}Материалы — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Списание материалов</h1>
+    <div class="muted">{{ appt.patient.full_name }} · {{ appt.date|date:"d.m.Y" }} {{ appt.start_time|time:"H:i" }} · {{ appt.doctor.full_name }} · {{ appt.get_status_display }}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'appointment_edit' appt.pk %}">← Запись</a>
+</div>
+{% if errors %}<div class="alert mb">{% for e in errors %}{{ e }}<br>{% endfor %}</div>{% endif %}
+
+{% if appt.materials_at %}
+<div class="info mb">Материалы списаны {{ appt.materials_at|date:"d.m.Y H:i" }}. Ошибку исправляют отменой списания (материалы вернутся на склад), затем списывают заново.</div>
+{% else %}
+<form method="post" class="card mb">{% csrf_token %}
+  <h2>Что израсходовано на услугу</h2>
+  <p class="muted small">Количество подставлено по нормативу. Если израсходовали больше или меньше — исправьте. Это расход клиники, в чек пациента не попадает. Продать материал пациенту можно отдельной строкой в кассе.</p>
+  <div style="overflow-x:auto"><table class="items" style="width:100%;min-width:760px">
+    <thead><tr class="muted small"><td>Материал</td><td>Норматив для</td><td class="right">На складе</td><td style="width:140px">Израсходовано</td><td></td></tr></thead>
+    <tbody id="mlines">
+      {% for m, qty, for_what, left in need %}
+      <tr><td>{{ m.name }} <span class="muted small">{{ m.unit }}</span><input type="hidden" name="line_service" value="{{ m.pk }}"></td>
+        <td class="small muted">{{ for_what }}</td><td class="right">{{ left }}</td>
+        <td><input type="number" name="line_qty" min="0" step="1" value="{{ qty }}"></td><td></td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <button type="button" class="btn sm" id="addm" style="margin-top:8px">+ Другой материал</button>
+  <div style="display:flex;gap:10px;margin-top:14px">
+    <button class="btn primary" type="submit">Списать</button>
+    <button class="btn" type="submit" name="action" value="skip" formnovalidate>Позже</button>
+  </div>
+</form>
+<template id="mtpl"><tr>
+  <td><select name="line_service"><option value="">— выберите —</option>{% for s in items %}<option value="{{ s.pk }}">{{ s.name }} ({{ s.unit }})</option>{% endfor %}</select></td>
+  <td class="small muted">не по нормативу</td><td></td>
+  <td><input type="number" name="line_qty" min="0" step="1" value="1"></td>
+  <td><button type="button" class="btn sm danger del">✕</button></td></tr></template>
+{% endif %}
+
+{% if used %}
+<div class="card">
+  <h2>История по этой записи</h2>
+  <table class="list">
+    <thead><tr><th>Когда</th><th>Операция</th><th>Материал</th><th class="right">Кол-во</th><th>Кто</th><th>Комментарий</th></tr></thead>
+    <tbody>{% for m in used %}<tr><td>{{ m.created_at|date:"d.m.Y H:i" }}</td><td>{{ m.get_kind_display }}</td><td>{{ m.service.name }}</td>
+      <td class="right">{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</td><td class="muted small">{{ m.created_by.username|default:"" }}</td><td class="small">{{ m.comment }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% if appt.materials_at %}
+  <form method="post" action="{% url 'appointment_materials_cancel' appt.pk %}" style="display:flex;gap:8px;margin-top:12px">{% csrf_token %}
+    <input type="text" name="reason" maxlength="255" placeholder="Причина отмены списания" required style="max-width:360px">
+    <button class="btn danger" type="submit">Отменить списание</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const b = document.getElementById('addm'); if (!b) return;
+  b.onclick = function () {
+    const tr = document.getElementById('mtpl').content.firstElementChild.cloneNode(true);
+    tr.querySelector('.del').onclick = () => tr.remove();
+    document.getElementById('mlines').appendChild(tr);
+  };
+})();
+</script>
+{% endblock %}

@@ -92,11 +92,15 @@ class Service(models.Model):
     KIND_SERVICE = "service"
     KIND_PRODUCT = "product"
     KIND_MATERIAL = "material"
+    KIND_LAB = "lab"
     KIND_CHOICES = [
         (KIND_SERVICE, "Услуга"),
         (KIND_PRODUCT, "Товар"),
         (KIND_MATERIAL, "Расходный материал"),
+        (KIND_LAB, "Внешняя лаборатория (Invivo)"),
     ]
+    # У этих позиций есть себестоимость при продаже (товар ушёл клиенту).
+    GOODS_KINDS = (KIND_PRODUCT, KIND_MATERIAL)
 
     code = models.CharField("Код", max_length=20, blank=True)
     name = models.CharField("Название", max_length=255)
@@ -104,10 +108,15 @@ class Service(models.Model):
     kind = models.CharField("Тип", max_length=10, choices=KIND_CHOICES, default=KIND_SERVICE)
     unit = models.CharField("Ед. изм.", max_length=30, default="приём")
     price = models.DecimalField("Цена, ₸", max_digits=12, decimal_places=0, default=0)
+    cost = models.DecimalField(
+        "Себестоимость / закупочная, ₸", max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text="Товар: последняя закупочная цена (обновляется приходом). Лаборатория: сколько платим "
+                  "лаборатории за анализ. Пусто — неизвестно (прибыль будет помечена как неполная).")
     duration_min = models.PositiveIntegerField("Длительность, мин", default=30)
     is_active = models.BooleanField("Активна", default=True)
     track_stock = models.BooleanField("Учитывать на складе", default=False,
-                                      help_text="Для товаров и расходников: остаток уменьшается при продаже.")
+                                      help_text="Для товаров и расходников: остаток уменьшается при продаже "
+                                                "и при оказании услуг по нормативу.")
     min_stock = models.PositiveIntegerField("Предупреждать, когда осталось", default=0)
 
     class Meta:
@@ -123,6 +132,23 @@ class Service(models.Model):
     def stock(self):
         """Остаток = сумма всех движений склада."""
         return self.stock_moves.aggregate(s=models.Sum("quantity"))["s"] or 0
+
+
+class ServiceMaterial(models.Model):
+    """Норматив расхода: сколько материала уходит на одну услугу."""
+
+    service = models.ForeignKey(Service, verbose_name="Услуга", on_delete=models.CASCADE, related_name="norms")
+    material = models.ForeignKey(Service, verbose_name="Материал", on_delete=models.PROTECT,
+                                 related_name="used_in", limit_choices_to={"track_stock": True})
+    quantity = models.PositiveIntegerField("Количество на 1 услугу", default=1)
+
+    class Meta:
+        verbose_name = "Норматив расхода"
+        verbose_name_plural = "Нормативы расхода материалов"
+        constraints = [models.UniqueConstraint(fields=["service", "material"], name="uniq_service_material")]
+
+    def __str__(self):
+        return f"{self.material.name} × {self.quantity}"
 
 
 class Patient(models.Model):
@@ -220,6 +246,8 @@ class Appointment(models.Model):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
                                    null=True, blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
+    # Когда списали материалы по услуге (окно «Списание материалов»). Пусто — ещё не списывали.
+    materials_at = models.DateTimeField("Материалы списаны", null=True, blank=True)
 
     # Эти статусы не занимают сеанс курса: пациент его не получил.
     NOT_COUNTED = (STATUS_CANCELLED, STATUS_NO_SHOW)
@@ -388,6 +416,14 @@ class SaleItem(models.Model):
     name = models.CharField("Название", max_length=255)
     price = models.DecimalField("Цена, ₸", max_digits=12, decimal_places=0)
     quantity = models.PositiveIntegerField("Кол-во", default=1)
+    # Снимок на момент продажи: прайс потом может измениться, чек — нет.
+    kind = models.CharField("Тип", max_length=10, choices=Service.KIND_CHOICES, default=Service.KIND_SERVICE)
+    list_price = models.DecimalField("Цена по прайсу, ₸", max_digits=12, decimal_places=0, null=True, blank=True)
+    price_reason = models.CharField("Причина изменения цены", max_length=255, blank=True)
+    cost_total = models.DecimalField("Себестоимость строки, ₸", max_digits=12, decimal_places=2,
+                                     null=True, blank=True)
+    lab_cost_total = models.DecimalField("Оплатить лаборатории, ₸", max_digits=12, decimal_places=2,
+                                         null=True, blank=True)
 
     class Meta:
         verbose_name = "Позиция чека"
@@ -399,6 +435,18 @@ class SaleItem(models.Model):
     @property
     def line_total(self):
         return Decimal(self.price) * self.quantity
+
+    @property
+    def price_changed(self):
+        return self.list_price is not None and self.list_price != self.price
+
+    @property
+    def net_total(self):
+        """Сумма строки с учётом скидки чека (скидка делится пропорционально)."""
+        sale = self.sale
+        if not sale.subtotal:
+            return Decimal(0)
+        return (self.line_total * sale.total / sale.subtotal).quantize(Decimal("1"))
 
 
 class Refund(models.Model):
@@ -447,23 +495,150 @@ class DebtPayment(models.Model):
         return f"Доплата {self.amount} ₸ по чеку №{self.sale_id}"
 
 
+PAY_METHOD_CHOICES = [("cash", "Наличные"), ("kaspi", "Kaspi"), ("card", "Карта / терминал"),
+                      ("bank", "Банковский перевод")]
+
+
+class Supplier(models.Model):
+    name = models.CharField("Поставщик", max_length=200, unique=True)
+    phone = models.CharField("Телефон", max_length=50, blank=True)
+    comment = models.CharField("Комментарий", max_length=255, blank=True)
+    is_active = models.BooleanField("Работаем", default=True)
+
+    class Meta:
+        verbose_name = "Поставщик"
+        verbose_name_plural = "Поставщики"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class StockReceipt(models.Model):
+    """Приход на склад (документ). Каждая строка — партия со своей ценой и сроком годности."""
+
+    date = models.DateField("Дата прихода", default=timezone.localdate, db_index=True)
+    supplier = models.ForeignKey(Supplier, verbose_name="Поставщик", on_delete=models.PROTECT,
+                                 null=True, blank=True, related_name="receipts")
+    doc_number = models.CharField("Накладная №", max_length=100, blank=True)
+    comment = models.CharField("Комментарий", max_length=255, blank=True)
+    is_initial = models.BooleanField("Начальные остатки", default=False,
+                                     help_text="Ввод остатков при запуске учёта: не считается закупкой.")
+    total = models.DecimalField("Сумма, ₸", max_digits=12, decimal_places=2, default=0)
+    created_at = models.DateTimeField("Проведён", default=timezone.now)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто", on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Приход на склад"
+        verbose_name_plural = "Приходы на склад"
+        ordering = ["-date", "-pk"]
+
+    def __str__(self):
+        what = "Начальные остатки" if self.is_initial else f"Приход №{self.pk}"
+        return f"{what} от {self.date:%d.%m.%Y}" + (f" — {self.supplier}" if self.supplier else "")
+
+    def get_absolute_url(self):
+        return reverse("receipt_detail", args=[self.pk])
+
+    @property
+    def paid(self):
+        return self.payments.filter(cancelled_at__isnull=True).aggregate(
+            s=models.Sum("amount"))["s"] or Decimal(0)
+
+    @property
+    def debt(self):
+        """Сколько ещё должны поставщику."""
+        if self.is_initial:
+            return Decimal(0)
+        # Оплаты — в целых тенге, сумма прихода может быть с тиынами: округляем.
+        from decimal import ROUND_HALF_UP
+        return max((self.total - self.paid).quantize(Decimal("1"), rounding=ROUND_HALF_UP), Decimal(0))
+
+
+class StockBatch(models.Model):
+    """Партия: что пришло одной строкой прихода. Списание идёт из партий по FIFO
+    (сначала с ближайшим сроком годности, потом самые старые)."""
+
+    service = models.ForeignKey(Service, verbose_name="Позиция", on_delete=models.PROTECT, related_name="batches")
+    receipt = models.ForeignKey(StockReceipt, verbose_name="Приход", on_delete=models.PROTECT,
+                                null=True, blank=True, related_name="batches")
+    quantity = models.PositiveIntegerField("Пришло")
+    remaining = models.IntegerField("Осталось")
+    unit_cost = models.DecimalField("Цена закупки за ед., ₸", max_digits=12, decimal_places=2,
+                                    null=True, blank=True)
+    lot = models.CharField("Серия / партия", max_length=100, blank=True)
+    expiry = models.DateField("Годен до", null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = "Партия"
+        verbose_name_plural = "Партии"
+        ordering = ["service", "created_at"]
+
+    def __str__(self):
+        exp = f", до {self.expiry:%d.%m.%Y}" if self.expiry else ""
+        return f"{self.service.name}: {self.remaining} из {self.quantity}{exp}"
+
+
+class StockAdjustment(models.Model):
+    """Корректировка склада (документ): списание брака/просрочки или инвентаризация. Всегда с причиной."""
+
+    KIND_WRITEOFF = "writeoff"
+    KIND_INVENTORY = "inventory"
+    KIND_CHOICES = [(KIND_WRITEOFF, "Списание (брак, срок, потеря)"),
+                    (KIND_INVENTORY, "Инвентаризация (фактический остаток)")]
+
+    kind = models.CharField("Вид", max_length=10, choices=KIND_CHOICES)
+    reason = models.CharField("Причина", max_length=255)
+    created_at = models.DateTimeField("Когда", default=timezone.now)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто", on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+
+    class Meta:
+        verbose_name = "Корректировка склада"
+        verbose_name_plural = "Корректировки склада"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} №{self.pk} от {timezone.localtime(self.created_at):%d.%m.%Y}"
+
+
 class StockMove(models.Model):
-    """Движение склада: + приход, − продажа/списание. Остаток — их сумма."""
+    """Движение склада: + приход, − продажа/расход/списание. Остаток — их сумма.
+
+    Движения не удаляются и не меняются: ошибка исправляется обратным движением.
+    """
 
     KIND_IN = "in"
+    KIND_INITIAL = "initial"
     KIND_SALE = "sale"
+    KIND_USE = "use"
+    KIND_USE_BACK = "use_back"
     KIND_WRITEOFF = "writeoff"
     KIND_RETURN = "return"
     KIND_ADJUST = "adjust"
-    KIND_CHOICES = [(KIND_IN, "Приход"), (KIND_SALE, "Продажа"), (KIND_WRITEOFF, "Списание"),
-                    (KIND_RETURN, "Возврат по чеку"), (KIND_ADJUST, "Инвентаризация")]
+    KIND_CHOICES = [(KIND_IN, "Приход"), (KIND_INITIAL, "Начальный остаток"), (KIND_SALE, "Продажа"),
+                    (KIND_USE, "Расход на услугу"), (KIND_USE_BACK, "Отмена расхода на услугу"),
+                    (KIND_WRITEOFF, "Списание"), (KIND_RETURN, "Возврат по чеку"),
+                    (KIND_ADJUST, "Инвентаризация")]
 
-    service = models.ForeignKey(Service, verbose_name="Товар", on_delete=models.PROTECT,
+    service = models.ForeignKey(Service, verbose_name="Позиция", on_delete=models.PROTECT,
                                 related_name="stock_moves")
+    batch = models.ForeignKey(StockBatch, verbose_name="Партия", on_delete=models.PROTECT,
+                              null=True, blank=True, related_name="moves")
     quantity = models.IntegerField("Кол-во (+ приход, − расход)")
+    unit_cost = models.DecimalField("Себестоимость ед., ₸", max_digits=12, decimal_places=2,
+                                    null=True, blank=True)
     kind = models.CharField("Тип", max_length=10, choices=KIND_CHOICES)
     sale = models.ForeignKey(Sale, verbose_name="Чек", on_delete=models.PROTECT, null=True, blank=True,
                              related_name="stock_moves")
+    appointment = models.ForeignKey(Appointment, verbose_name="Запись (услуга)", on_delete=models.PROTECT,
+                                    null=True, blank=True, related_name="stock_moves")
+    receipt = models.ForeignKey(StockReceipt, verbose_name="Приход", on_delete=models.PROTECT,
+                                null=True, blank=True, related_name="moves")
+    adjustment = models.ForeignKey(StockAdjustment, verbose_name="Корректировка", on_delete=models.PROTECT,
+                                   null=True, blank=True, related_name="moves")
     comment = models.CharField("Комментарий", max_length=255, blank=True)
     created_at = models.DateTimeField("Когда", default=timezone.now, db_index=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто", on_delete=models.SET_NULL,
@@ -472,10 +647,71 @@ class StockMove(models.Model):
     class Meta:
         verbose_name = "Движение склада"
         verbose_name_plural = "Движения склада"
-        ordering = ["-created_at"]
+        ordering = ["-created_at", "-pk"]
 
     def __str__(self):
         return f"{self.get_kind_display()}: {self.service.name} {self.quantity:+d}"
+
+    @property
+    def cost(self):
+        """Себестоимость движения (для расхода — положительная сумма). None — цена партии неизвестна."""
+        if self.unit_cost is None:
+            return None
+        return (-self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+
+
+class Expense(models.Model):
+    """Расход клиники (выплата денег). Не удаляется: ошибочный расход отменяют с причиной."""
+
+    CAT_SUPPLIER = "supplier"
+    CAT_LAB = "lab"
+    CATEGORY_CHOICES = [
+        (CAT_SUPPLIER, "Оплата поставщику (закупка)"),
+        (CAT_LAB, "Оплата лаборатории (Invivo и др.)"),
+        ("rent", "Аренда"),
+        ("salary", "Зарплата"),
+        ("utilities", "Коммунальные услуги, связь"),
+        ("taxes", "Налоги и сборы"),
+        ("marketing", "Реклама"),
+        ("repair", "Ремонт и обслуживание"),
+        ("equipment", "Оборудование"),
+        ("household", "Хозяйственные расходы"),
+        ("other", "Прочее"),
+    ]
+    # Закупки и лаборатории попадают в прибыль через себестоимость продаж и списаний —
+    # их оплата только движение денег, иначе одна сумма посчиталась бы дважды.
+    CASH_ONLY = (CAT_SUPPLIER, CAT_LAB)
+
+    date = models.DateField("Дата оплаты", default=timezone.localdate, db_index=True)
+    category = models.CharField("Категория", max_length=12, choices=CATEGORY_CHOICES)
+    amount = models.DecimalField("Сумма, ₸", max_digits=12, decimal_places=0)
+    method = models.CharField("Способ оплаты", max_length=10, choices=PAY_METHOD_CHOICES, default="cash")
+    supplier = models.ForeignKey(Supplier, verbose_name="Поставщик / лаборатория", on_delete=models.PROTECT,
+                                 null=True, blank=True, related_name="expenses")
+    receipt = models.ForeignKey(StockReceipt, verbose_name="За приход", on_delete=models.PROTECT,
+                                null=True, blank=True, related_name="payments")
+    doc_number = models.CharField("Документ №", max_length=100, blank=True,
+                                  help_text="Номер чека, счёта, акта или платёжки")
+    comment = models.CharField("Комментарий", max_length=255, blank=True)
+    created_at = models.DateTimeField("Внесён", default=timezone.now)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто", on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    cancelled_at = models.DateTimeField("Отменён", null=True, blank=True)
+    cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, verbose_name="Кто отменил",
+                                     on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    cancel_reason = models.CharField("Причина отмены", max_length=255, blank=True)
+
+    class Meta:
+        verbose_name = "Расход"
+        verbose_name_plural = "Расходы"
+        ordering = ["-date", "-pk"]
+
+    def __str__(self):
+        return f"{self.get_category_display()}: {self.amount} ₸ от {self.date:%d.%m.%Y}"
+
+    @property
+    def in_profit(self):
+        return self.category not in self.CASH_ONLY
 
 
 class CashShift(models.Model):
@@ -486,6 +722,7 @@ class CashShift(models.Model):
     cash_in = models.DecimalField("Наличные по чекам, ₸", max_digits=12, decimal_places=0, default=0)
     debt_cash_in = models.DecimalField("Наличные доплаты долгов, ₸", max_digits=12, decimal_places=0, default=0)
     cash_out = models.DecimalField("Выдано по возвратам, ₸", max_digits=12, decimal_places=0, default=0)
+    expense_cash = models.DecimalField("Выдано на расходы, ₸", max_digits=12, decimal_places=0, default=0)
     expected = models.DecimalField("Должно быть, ₸", max_digits=12, decimal_places=0, default=0)
     counted = models.DecimalField("Посчитано, ₸", max_digits=12, decimal_places=0, default=0)
     difference = models.DecimalField("Расхождение, ₸", max_digits=12, decimal_places=0, default=0)

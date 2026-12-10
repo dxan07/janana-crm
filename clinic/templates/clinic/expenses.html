@@ -1,0 +1,51 @@
+{% extends "clinic/base.html" %}
+{% block title %}Расходы — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Расходы клиники</h1><div class="muted">{{ start|date:"d.m.Y" }} — {{ end|date:"d.m.Y" }} · итого {{ total|floatformat:"0g" }} ₸</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'profit_report' %}">Деньги и прибыль →</a>
+</div>
+{% if errors %}<div class="alert mb">{% for e in errors %}{{ e }}<br>{% endfor %}</div>{% endif %}
+<div class="grid grid-2 mb">
+  <form method="post" class="card">{% csrf_token %}
+    <h2>Новый расход</h2>
+    <div class="form-grid">
+      <div class="field"><label>Категория</label><select name="category" required>{% for v, l in categories %}<option value="{{ v }}" {% if post.category == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Сумма, ₸</label><input type="number" name="amount" min="1" step="1" required value="{{ post.amount|default:'' }}"></div>
+      <div class="field"><label>Дата оплаты</label><input type="date" name="date" value="{% if post.date %}{{ post.date }}{% else %}{{ today|date:'Y-m-d' }}{% endif %}"></div>
+      <div class="field"><label>Способ</label><select name="method">{% for v, l in methods %}<option value="{{ v }}" {% if post.method == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Кому (поставщик, лаборатория)</label><select name="supplier"><option value="">—</option>{% for s in suppliers %}<option value="{{ s.pk }}">{{ s.name }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Документ №</label><input type="text" name="doc_number" maxlength="100" value="{{ post.doc_number|default:'' }}" placeholder="чек, счёт, акт"></div>
+      <div class="field full"><label>Комментарий</label><input type="text" name="comment" maxlength="255" value="{{ post.comment|default:'' }}"></div>
+    </div>
+    <button class="btn primary" type="submit">Записать расход</button>
+    <p class="muted small">Оплата поставщику за товар — из карточки прихода на складе. Оплата лаборатории (Invivo) — здесь, категория «Оплата лаборатории»: в прибыль она не идёт повторно, стоимость анализов уже учтена по чекам.</p>
+  </form>
+  <form method="get" class="card">
+    <h2>Фильтр</h2>
+    <div class="form-grid">
+      <div class="field"><label>С</label><input type="date" name="from" value="{{ start|date:'Y-m-d' }}"></div>
+      <div class="field"><label>По</label><input type="date" name="to" value="{{ end|date:'Y-m-d' }}"></div>
+      <div class="field"><label>Категория</label><select name="category"><option value="">Все</option>{% for v, l in all_categories %}<option value="{{ v }}" {% if f.category == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Способ</label><select name="method"><option value="">Все</option>{% for v, l in methods %}<option value="{{ v }}" {% if f.method == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div class="field"><label>Поставщик</label><select name="supplier"><option value="">Все</option>{% for s in suppliers %}<option value="{{ s.pk }}" {% if f.supplier == s.pk|stringformat:"s" %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></div>
+    </div>
+    <button class="btn" type="submit">Показать</button>
+  </form>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>Дата</th><th>Категория</th><th class="right">Сумма</th><th>Способ</th><th>Кому</th><th>Документ</th><th>Комментарий</th><th>Кто</th><th></th></tr></thead>
+    <tbody>{% for e in expenses %}
+      <tr{% if e.cancelled_at %} class="muted" style="text-decoration:line-through"{% endif %}>
+        <td class="nowrap">{{ e.date|date:"d.m.Y" }}</td><td>{{ e.get_category_display }}</td><td class="right">{{ e.amount|floatformat:"0g" }}</td>
+        <td>{{ e.get_method_display }}</td><td>{{ e.supplier.name|default:"" }}{% if e.receipt_id %} <a href="{% url 'receipt_detail' e.receipt_id %}">приход №{{ e.receipt_id }}</a>{% endif %}</td>
+        <td>{{ e.doc_number }}</td><td class="small">{{ e.comment }}</td><td class="muted small">{{ e.created_by.username|default:"" }}</td>
+        <td>{% if e.cancelled_at %}<span class="small" style="text-decoration:none">отменён {{ e.cancelled_at|date:"d.m" }} {{ e.cancelled_by.username }}: {{ e.cancel_reason }}</span>{% else %}
+          <form method="post" action="{% url 'expense_cancel' e.pk %}" style="display:flex;gap:4px">{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <input type="text" name="reason" placeholder="причина отмены" required style="width:140px"><button class="btn sm danger" type="submit">Отменить</button></form>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="9" class="muted">Расходов за период нет.</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endblock %}

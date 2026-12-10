@@ -1,6 +1,7 @@
 from django.contrib import admin
 
-from .models import (AuditLog, CashShift, Certificate, CertificateTemplate, ClinicSettings, Course,
+from .models import (Expense, ServiceMaterial, StockAdjustment, StockBatch, StockReceipt, Supplier,
+                     AuditLog, CashShift, Certificate, CertificateTemplate, ClinicSettings, Course,
                      DebtPayment, Doctor, DoctorAbsence, DoctorWorkDay, Patient, Refund, Sale, SaleItem,
                      Service, StockMove, log)
 
@@ -52,11 +53,27 @@ class DoctorAdmin(LoggedAdmin):
             log(request.user, "Настройки: график врача", f"{form.instance}: {formset.model._meta.verbose_name_plural}")
 
 
+class ServiceMaterialInline(admin.TabularInline):
+    model = ServiceMaterial
+    fk_name = "service"
+    extra = 0
+    verbose_name = "Материал по нормативу"
+    verbose_name_plural = "Норматив расхода материалов (списывается при статусе «Принят»)"
+    autocomplete_fields = ("material",)
+
+
 @admin.register(Service)
 class ServiceAdmin(LoggedAdmin):
-    list_display = ("code", "name", "category", "kind", "price", "duration_min", "is_active", "track_stock",
-                    "min_stock")
-    list_editable = ("price", "duration_min", "is_active", "track_stock", "min_stock")
+    list_display = ("code", "name", "category", "kind", "unit", "price", "cost", "duration_min", "is_active",
+                    "track_stock", "min_stock")
+    list_editable = ("price", "cost", "duration_min", "is_active", "track_stock", "min_stock")
+    inlines = [ServiceMaterialInline]
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        if formset.has_changed():
+            log(request.user, "Настройки: норматив расхода", f"{form.instance.name}: "
+                + ", ".join(str(n) for n in form.instance.norms.select_related("material")))
     list_filter = ("kind", "category", "is_active", "track_stock")
     search_fields = ("code", "name")
     list_per_page = 100
@@ -153,8 +170,39 @@ class DebtPaymentAdmin(ReadOnlyAdmin):
 
 @admin.register(StockMove)
 class StockMoveAdmin(ReadOnlyAdmin):
-    list_display = ("created_at", "service", "kind", "quantity", "sale", "comment", "created_by")
+    list_display = ("created_at", "service", "kind", "quantity", "unit_cost", "sale", "appointment", "receipt",
+                    "adjustment", "comment", "created_by")
     list_filter = ("kind", "created_at")
+
+
+@admin.register(Supplier)
+class SupplierAdmin(LoggedAdmin):
+    list_display = ("name", "phone", "comment", "is_active")
+    search_fields = ("name",)
+
+
+@admin.register(StockReceipt)
+class StockReceiptAdmin(ReadOnlyAdmin):
+    list_display = ("pk", "date", "supplier", "doc_number", "is_initial", "total", "created_by")
+    list_filter = ("is_initial", "date", "supplier")
+
+
+@admin.register(StockBatch)
+class StockBatchAdmin(ReadOnlyAdmin):
+    list_display = ("service", "receipt", "quantity", "remaining", "unit_cost", "lot", "expiry")
+    list_filter = ("expiry",)
+
+
+@admin.register(StockAdjustment)
+class StockAdjustmentAdmin(ReadOnlyAdmin):
+    list_display = ("created_at", "kind", "reason", "created_by")
+
+
+@admin.register(Expense)
+class ExpenseAdmin(ReadOnlyAdmin):
+    list_display = ("date", "category", "amount", "method", "supplier", "doc_number", "comment", "created_by",
+                    "cancelled_at", "cancel_reason")
+    list_filter = ("category", "method", "date")
 
 
 @admin.register(CashShift)

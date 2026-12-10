@@ -15,6 +15,7 @@
       <tr><td>Наличными по чекам</td><td class="right">+{{ nums.cash_in|floatformat:"0g" }} ₸</td></tr>
       <tr><td>Наличные доплаты долгов</td><td class="right">+{{ nums.debt_cash_in|floatformat:"0g" }} ₸</td></tr>
       <tr><td>Выдано по возвратам</td><td class="right">−{{ nums.cash_out|floatformat:"0g" }} ₸</td></tr>
+      <tr><td>Выдано на расходы (наличными)</td><td class="right">−{{ nums.expense_cash|floatformat:"0g" }} ₸</td></tr>
       <tr><td><b>Итого за день</b></td><td class="right"><b>{{ nums.net|floatformat:"0g" }} ₸</b></td></tr>
     </tbody></table>
     <p class="muted small">Безналичные для сверки с терминалом и Kaspi: Kaspi {{ nums.kaspi|floatformat:"0g" }} ₸ · карта {{ nums.card|floatformat:"0g" }} ₸ · перевод {{ nums.bank|floatformat:"0g" }} ₸ (чеки и доплаты долгов за день).</p>

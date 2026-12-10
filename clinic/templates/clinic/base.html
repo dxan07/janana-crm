@@ -17,9 +17,11 @@
       <a href="{% url 'schedule' %}" class="{% if name == 'schedule' or name == 'appointment_new' or name == 'appointment_edit' %}active{% endif %}"><span class="ico">📅</span>Расписание</a>
       <a href="{% url 'patient_list' %}" class="{% if name == 'patient_list' or name == 'patient_detail' or name == 'patient_new' or name == 'patient_edit' or name == 'certificate_new' %}active{% endif %}"><span class="ico">👤</span>Пациенты</a>
       <a href="{% url 'sale_list' %}" class="{% if name == 'sale_list' or name == 'sale_new' or name == 'sale_detail' or name == 'shift_close' or name == 'debt_list' %}active{% endif %}"><span class="ico">💳</span>Касса</a>
-      <a href="{% url 'stock' %}" class="{% if name == 'stock' %}active{% endif %}"><span class="ico">📦</span>Склад</a>
+      <a href="{% url 'stock' %}" class="{% if name == 'stock' or name == 'stock_moves' or name == 'receipt_new' or name == 'receipt_detail' or name == 'adjustment_new' %}active{% endif %}"><span class="ico">📦</span>Склад{% if stock_alerts %} <span class="badge refunded" title="Мало осталось или срок годности">{{ stock_alerts }}</span>{% endif %}</a>
       {% if is_director %}
       <a href="{% url 'reports' %}" class="{% if name == 'reports' %}active{% endif %}"><span class="ico">📊</span>Отчёты</a>
+      <a href="{% url 'profit_report' %}" class="{% if name == 'profit_report' or name == 'profit_detail' %}active{% endif %}"><span class="ico">💰</span>Прибыль</a>
+      <a href="{% url 'expenses' %}" class="{% if name == 'expenses' %}active{% endif %}"><span class="ico">🧾</span>Расходы</a>
       <a href="{% url 'backups' %}" class="{% if name == 'backups' %}active{% endif %}"><span class="ico">💾</span>Бэкапы</a>
       <a href="{% url 'audit_log' %}" class="{% if name == 'audit_log' %}active{% endif %}"><span class="ico">🧾</span>Журнал</a>
       {% endif %}

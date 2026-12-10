@@ -34,6 +34,23 @@
   <div class="print-sign"><div>Кассир: {{ sale.created_by.get_full_name|default:sale.created_by.username }}</div><div class="line"></div></div>
 </div>
 
+{% if history %}
+<div class="card no-print" style="max-width:760px;margin:16px auto 0">
+  <h2>История цен и лаборатория</h2>
+  <table class="list">
+    <thead><tr><th>Позиция</th><th class="right">По прайсу</th><th class="right">В чеке</th><th>Причина</th>{% if show_costs %}<th class="right">Лаборатории</th><th class="right">Разница</th>{% endif %}</tr></thead>
+    <tbody>{% for i in history %}<tr>
+      <td>{{ i.name }}{% if i.quantity > 1 %} × {{ i.quantity }}{% endif %}{% if i.kind == "lab" %} <span class="badge">лаборатория</span>{% endif %}</td>
+      <td class="right">{% if i.list_price is not None %}{{ i.list_price|floatformat:"0g" }}{% else %}—{% endif %}</td>
+      <td class="right"><b>{{ i.price|floatformat:"0g" }}</b></td>
+      <td class="small">{{ i.price_reason }}</td>
+      {% if show_costs %}<td class="right">{% if i.kind == "lab" %}{% if i.lab_cost_total is not None %}{{ i.lab_cost_total|floatformat:"0g" }}{% else %}<span class="muted">не указано</span>{% endif %}{% endif %}</td>
+      <td class="right">{% if i.kind == "lab" and i.lab_cost_total is not None %}{{ i.lab_margin|floatformat:"0g" }}{% endif %}</td>{% endif %}
+    </tr>{% endfor %}</tbody>
+  </table>
+  <p class="muted small">Изменил: {{ sale.created_by.username|default:"—" }}, {{ sale.created_at|date:"d.m.Y H:i" }}. Квитанция пациента эти данные не печатает.</p>
+</div>
+{% endif %}
 {% if sale.debt_left %}
 <div class="card no-print" style="max-width:760px;margin:16px auto 0">
   <h2>Доплата долга</h2>

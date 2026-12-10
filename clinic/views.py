@@ -18,6 +18,7 @@ from django.views.decorators.http import require_POST
 from . import backup
 from .forms import (AppointmentForm, CertificateForm, CourseForm, FirstAdminForm, PatientForm,
                     QuickPatientForm)
+from . import inventory
 from .models import (Appointment, AppointmentItem, AuditLog, CashShift, Certificate,
                      CertificateTemplate, ClinicSettings, Course, DebtPayment, Doctor, Patient, Refund,
                      Sale, SaleItem, Service, StockMove, log)
@@ -66,6 +67,8 @@ def _parse_items(post):
     prices = post.getlist("item_price")
     qtys = post.getlist("item_qty")
     saves = post.getlist("item_save")
+    reasons = post.getlist("item_reason")
+    labcosts = post.getlist("item_labcost")
     rows = []
     for i, name in enumerate(names):
         name = name.strip()[:255]
@@ -79,8 +82,11 @@ def _parse_items(post):
         if not name and svc:
             name = svc.name
         if name:
+            lab_raw = labcosts[i].strip() if i < len(labcosts) else ""
             rows.append({"service": svc, "name": name, "price": price, "qty": qty,
-                         "save": i < len(saves) and saves[i] == "1"})
+                         "save": i < len(saves) and saves[i] == "1",
+                         "reason": (reasons[i].strip() if i < len(reasons) else "")[:255],
+                         "lab_cost": max(_money(lab_raw), Decimal(0)) if lab_raw else None})
     return rows
 
 
@@ -103,7 +109,9 @@ def _apply_price_saves(user, rows):
 
 def _items_json(rows):
     return [{"service": r["service"].pk if r["service"] else "", "name": r["name"],
-             "price": str(r["price"]), "qty": r["qty"], "save": bool(r.get("save"))} for r in rows]
+             "price": str(r["price"]), "qty": r["qty"], "save": bool(r.get("save")),
+             "reason": r.get("reason", ""),
+             "lab_cost": "" if r.get("lab_cost") is None else str(r["lab_cost"])} for r in rows]
 
 
 def _xl(value):
@@ -113,30 +121,42 @@ def _xl(value):
     return value
 
 
+def _needs_materials(appt):
+    from .views_stock import needs_materials  # views_stock импортирует views — избегаем цикла
+    return needs_materials(appt)
+
+
 def _fmt(amount) -> str:
     return f"{amount:,.0f}".replace(",", " ")
 
 
 def _stock_out_for_sale(user, sale):
-    """Списать со склада товары из чека. Возвращает [(товар, остаток)], которые заканчиваются."""
+    """Списать со склада товары из чека (по FIFO) и запомнить себестоимость строк.
+
+    Возвращает [(товар, остаток)], которые заканчиваются. Не хватает остатка — StockError.
+    """
     low = []
     for item in sale.items.select_related("service"):
         svc = item.service
+        cost = None
         if svc and svc.track_stock:
-            StockMove.objects.create(service=svc, quantity=-item.quantity, kind=StockMove.KIND_SALE,
-                                     sale=sale, created_by=user)
+            _, cost = inventory.consume(user, svc, item.quantity, StockMove.KIND_SALE,
+                                        f"Чек №{sale.pk}", sale=sale)
             left = svc.stock
             if left <= svc.min_stock:
                 low.append((svc, left))
+        elif item.kind in Service.GOODS_KINDS and svc and svc.cost is not None:
+            cost = svc.cost * item.quantity  # без складского учёта — по себестоимости из прайса
+        if item.kind in Service.GOODS_KINDS and cost is not None:  # пусто = себестоимость неизвестна
+            item.cost_total = cost
+            item.save(update_fields=["cost_total"])
     return low
 
 
 def _stock_return_for_sale(user, sale):
-    """Полный возврат чека: проданные товары возвращаются на склад."""
-    for move in sale.stock_moves.filter(kind=StockMove.KIND_SALE):
-        StockMove.objects.create(service_id=move.service_id, quantity=-move.quantity,
-                                 kind=StockMove.KIND_RETURN, sale=sale, created_by=user,
-                                 comment=f"Возврат чека №{sale.pk}")
+    """Полный возврат чека: проданные товары возвращаются в те же партии по той же цене."""
+    inventory.reverse(user, sale.stock_moves.filter(kind=StockMove.KIND_SALE), StockMove.KIND_RETURN,
+                      f"Возврат чека №{sale.pk}", sale=sale)
 
 
 def _money(value) -> Decimal:
@@ -298,6 +318,8 @@ def appointment_form(request, pk=None):
                 details += "; цена вручную: " + ", ".join(manual)
             log(request.user, "Запись изменена" if pk else "Новая запись", details)
             messages.success(request, "Запись сохранена.")
+            if appt.status == Appointment.STATUS_DONE and _needs_materials(appt):
+                return redirect("appointment_materials", pk=appt.pk)
             return redirect(f"/?date={appt.date.isoformat()}")
     if rows is None:
         rows = _initial_appt_rows(instance, course)
@@ -445,6 +467,9 @@ def appointment_status(request, pk):
         appt.status = status
         appt.save(update_fields=["status"])
         log(request.user, "Статус записи", f"{appt}: {old} → {appt.get_status_display()}")
+        if status == Appointment.STATUS_DONE and _needs_materials(appt):
+            # Услуга оказана — списываем материалы по нормативу (можно поправить количество).
+            return redirect("appointment_materials", pk=appt.pk)
     nxt = request.POST.get("next") or f"/?date={appt.date.isoformat()}"
     # «//чужой-сайт» тоже начинается с «/» — проверяем по-настоящему.
     return redirect(nxt if _safe_next(request, nxt) else "/")
@@ -617,11 +642,18 @@ def sale_new(request):
         if course:
             patient = course.patient
 
-    errors = []
+    errors, rows = [], []
     if request.method == "POST":
-        rows = [(r["service"], r["name"], r["price"], r["qty"]) for r in _parse_items(request.POST)]
+        rows = _parse_items(request.POST)
         if not rows:
             errors.append("Добавьте хотя бы одну позицию.")
+        for r in rows:
+            # Цена из прайса изменена — нужна причина (видна в истории чека). Лаборатория — цену
+            # всегда вписывает регистратор, причина не нужна.
+            if (r["service"] and r["service"].kind != Service.KIND_LAB and r["price"] != r["service"].price
+                    and not r["reason"]):
+                errors.append(f"«{r['name']}»: цена {_fmt(r['price'])} ₸ вместо {_fmt(r['service'].price)} ₸ "
+                              f"по прайсу — укажите причину.")
         pid = request.POST.get("patient")
         patient = Patient.objects.filter(pk=pid).first() if pid and pid.isdigit() else None
         aid = request.POST.get("appointment")
@@ -645,8 +677,18 @@ def sale_new(request):
                     paid_bank=_money(request.POST.get("paid_bank")),
                     comment=request.POST.get("comment", "")[:255],
                 )
-                for svc, name, price, qty in rows:
-                    SaleItem.objects.create(sale=sale, service=svc, name=name, price=price, quantity=qty)
+                for r in rows:
+                    svc = r["service"]
+                    kind = svc.kind if svc else Service.KIND_SERVICE
+                    lab_cost = None
+                    if kind == Service.KIND_LAB:
+                        unit = r["lab_cost"] if r["lab_cost"] is not None else svc.cost
+                        lab_cost = unit * r["qty"] if unit is not None else None
+                    SaleItem.objects.create(
+                        sale=sale, service=svc, name=r["name"], price=r["price"], quantity=r["qty"], kind=kind,
+                        list_price=svc.price if svc else None,
+                        price_reason=r["reason"] if svc and svc.price != r["price"] else "",
+                        lab_cost_total=lab_cost)
                 sale.recalc()
                 # «Оплачено сейчас» меньше итога — остаток в долг.
                 paid_now_raw = (request.POST.get("paid_now") or "").strip()
@@ -665,22 +707,36 @@ def sale_new(request):
                     expected = sale.total - sale.debt_amount
                     if paid != expected:
                         errors.append(f"Сумма по способам ({paid} ₸) не равна итогу к оплате ({expected} ₸).")
+                low_stock = []
+                if not errors:
+                    sale.save()
+                    try:
+                        low_stock = _stock_out_for_sale(request.user, sale)
+                    except inventory.StockError as e:
+                        errors.append(str(e))
                 if errors:
                     transaction.set_rollback(True)
                 if not errors:
-                    sale.save()
-                    low_stock = _stock_out_for_sale(request.user, sale)
                     if appt and appt.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CONFIRMED,
                                                 Appointment.STATUS_ARRIVED):
                         appt.status = Appointment.STATUS_DONE
                         appt.save(update_fields=["status"])
                     # Журнал: ручные цены и скидки видны директору.
-                    manual = [f"{n}: {p} ₸" for s, n, p, q in rows if not s or s.price != p]
+                    manual = [f"{r['name']}: {r['price']} ₸" + (f" вместо {r['service'].price} ₸ ({r['reason']})"
+                                                                 if r["service"] else "")
+                              for r in rows if not r["service"] or r["service"].price != r["price"]]
+                    labs = [f"{i.name}: пациент {i.line_total} ₸, лаборатории {i.lab_cost_total} ₸"
+                            for i in sale.items.filter(kind=Service.KIND_LAB)]
+                    if labs:
+                        details_lab = "; лаборатория: " + ", ".join(labs)
+                    else:
+                        details_lab = ""
                     details = f"Чек №{sale.pk}, {sale.total} ₸, {sale.get_method_display()}"
                     if sale.discount_percent or sale.discount_amount:
                         details += f"; скидка {sale.discount_percent}% / {sale.discount_amount} ₸"
                     if manual:
                         details += "; цена вручную: " + ", ".join(manual)
+                    details += details_lab
                     if course:
                         course.sale = sale
                         course.save(update_fields=["sale"])
@@ -717,6 +773,16 @@ def sale_new(request):
         if appt_course:
             # Курс с оплатой за визит: скидка курса.
             default_discount = appt_course.discount_percent
+    if request.method == "POST" and rows:
+        initial_items = _items_json(rows)  # после ошибки — то, что ввели
+    prices = {s.pk: s for s in Service.objects.filter(pk__in=[i["service"] for i in initial_items if i["service"]])}
+    for i in initial_items:
+        svc = prices.get(i["service"]) if i["service"] else None
+        if svc:
+            if not i.get("lab_cost") and svc.kind == Service.KIND_LAB and svc.cost is not None:
+                i["lab_cost"] = str(svc.cost)
+            if not i.get("reason") and Decimal(str(i["price"])) != svc.price:
+                i["reason"] = "цена курса" if (course or appt_course) else "цена из записи"
     return render(request, "clinic/sale_form.html", {
         "appt": appt, "patient": patient, "errors": errors, "course": course, "appt_course": appt_course,
         "selected_doctor": appt.doctor_id if appt else (course.doctor_id if course else None),
@@ -751,12 +817,19 @@ def sale_list(request):
 @login_required
 def sale_detail(request, pk):
     sale = get_object_or_404(Sale.objects.select_related("patient", "doctor", "created_by"), pk=pk)
+    history = [i for i in sale.items.all() if i.price_changed or i.kind == Service.KIND_LAB]
+    for i in history:
+        if i.kind == Service.KIND_LAB and i.lab_cost_total is not None:
+            i.lab_margin = i.net_total - i.lab_cost_total
     return render(request, "clinic/sale_detail.html", {
         "sale": sale, "clinic": ClinicSettings.load(),
         "course": Course.objects.filter(sale=sale).first(),
         "refunds": list(sale.refunds.all()),
         "debt_payments": list(sale.debt_payments.all().order_by("created_at")),
         "debt_methods": DebtPayment.METHOD_CHOICES,
+        "history": history,
+        # Ресепшн видит, сколько платить лаборатории (сам вписывает), разницу — тоже: это не закупочные цены.
+        "show_costs": True,
     })
 
 
@@ -842,55 +915,6 @@ def debt_list(request):
         "methods": DebtPayment.METHOD_CHOICES})
 
 
-# ---------------------------------------------------------------- склад
-
-@login_required
-def stock(request):
-    items = (Service.objects.filter(track_stock=True)
-             .annotate(left=Coalesce(Sum("stock_moves__quantity"), 0)).order_by("category", "name"))
-    if request.method == "POST":
-        svc = Service.objects.filter(pk=request.POST.get("service"), track_stock=True).first()
-        kind = request.POST.get("kind")
-        try:
-            qty = int(request.POST.get("quantity") or 0)
-        except ValueError:
-            qty = 0
-        comment = request.POST.get("comment", "").strip()[:255]
-        if not svc or kind not in (StockMove.KIND_IN, StockMove.KIND_WRITEOFF, StockMove.KIND_ADJUST):
-            messages.error(request, "Выберите товар и действие.")
-        elif kind == StockMove.KIND_ADJUST:
-            # Инвентаризация: вписываем фактический остаток, программа считает разницу.
-            if not is_director(request.user):
-                messages.error(request, "Инвентаризацию проводит директор.")
-            elif qty < 0:
-                messages.error(request, "Остаток не может быть отрицательным.")
-            else:
-                diff = qty - svc.stock
-                if diff:
-                    StockMove.objects.create(service=svc, quantity=diff, kind=kind, comment=comment,
-                                             created_by=request.user)
-                log(request.user, "Склад: инвентаризация", f"{svc.name}: факт {qty}, разница {diff:+d}. {comment}")
-                messages.success(request, f"Остаток «{svc.name}»: {qty}.")
-        elif qty <= 0 or qty > 100000:
-            messages.error(request, "Укажите количество больше нуля.")
-        elif kind == StockMove.KIND_WRITEOFF and not comment:
-            messages.error(request, "Для списания укажите причину.")
-        else:
-            sign = 1 if kind == StockMove.KIND_IN else -1
-            StockMove.objects.create(service=svc, quantity=sign * qty, kind=kind, comment=comment,
-                                     created_by=request.user)
-            log(request.user, f"Склад: {dict(StockMove.KIND_CHOICES)[kind].lower()}",
-                f"{svc.name}: {sign * qty:+d}. {comment}")
-            messages.success(request, f"{dict(StockMove.KIND_CHOICES)[kind]}: {svc.name} {sign * qty:+d}.")
-        return redirect("stock")
-    return render(request, "clinic/stock.html", {
-        "items": items,
-        "moves": StockMove.objects.select_related("service", "created_by", "sale")[:100],
-        "can_settings": request.user.has_perm("clinic.change_service"),
-        "is_director": is_director(request.user),
-    })
-
-
 # ---------------------------------------------------------------- закрытие смены
 
 def _shift_numbers(day):
@@ -911,8 +935,13 @@ def _shift_numbers(day):
     for r in DebtPayment.objects.filter(created_at__date=day).exclude(method="cash").values("method").annotate(
             s=Sum("amount")):
         other[r["method"]] = other.get(r["method"], 0) + r["s"]
+    # Расходы, оплаченные наличными из кассы (поставщику, лаборатории, прочие).
+    from .models import Expense
+    spent = Expense.objects.filter(date=day, method="cash", cancelled_at__isnull=True).aggregate(
+        s=Sum("amount"))["s"] or 0
     return {"cash_in": cash_in, "debt_cash_in": debt_cash, "cash_out": full_back + part_back,
-            "net": cash_in + debt_cash - full_back - part_back, **other}
+            "expense_cash": spent,
+            "net": cash_in + debt_cash - full_back - part_back - spent, **other}
 
 
 @login_required
@@ -929,7 +958,7 @@ def shift_close(request):
         expected = opening + nums["net"]
         shift = CashShift.objects.create(
             date=day, opening_cash=opening, cash_in=nums["cash_in"], debt_cash_in=nums["debt_cash_in"],
-            cash_out=nums["cash_out"], expected=expected, counted=counted, difference=counted - expected,
+            cash_out=nums["cash_out"], expense_cash=nums["expense_cash"], expected=expected, counted=counted, difference=counted - expected,
             comment=request.POST.get("comment", "").strip()[:255], created_by=request.user)
         log(request.user, "Закрытие смены", f"{day:%d.%m.%Y}: должно {expected} ₸, посчитано {counted} ₸, "
                                             f"расхождение {shift.difference:+} ₸. {shift.comment}")

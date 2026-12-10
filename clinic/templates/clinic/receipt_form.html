@@ -1,0 +1,84 @@
+{% extends "clinic/base.html" %}
+{% block title %}{% if initial_mode %}Начальные остатки{% else %}Приход на склад{% endif %} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>{% if initial_mode %}Начальные остатки{% else %}Приход на склад{% endif %}</h1>
+    <div class="muted">{% if initial_mode %}Что уже лежит на складе при запуске учёта. Это не закупка — в расходы не попадает.{% else %}Каждая строка — партия со своей ценой закупки и сроком годности.{% endif %}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'stock' %}">← Склад</a>
+</div>
+{% if errors %}<div class="alert mb">{% for e in errors %}{{ e }}<br>{% endfor %}</div>{% endif %}
+<form method="post">{% csrf_token %}
+  {% if initial_mode %}<input type="hidden" name="is_initial" value="1">{% endif %}
+  <div class="card mb">
+    <div class="form-grid">
+      <div class="field"><label for="r-date">Дата</label><input type="date" name="date" id="r-date" value="{% if post.date %}{{ post.date }}{% else %}{{ today|date:'Y-m-d' }}{% endif %}" required></div>
+      {% if not initial_mode %}
+      <div class="field"><label for="r-sup">Поставщик</label>
+        <select name="supplier" id="r-sup"><option value="">— выберите —</option>{% for s in suppliers %}<option value="{{ s.pk }}" {% if post.supplier == s.pk|stringformat:"s" %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="r-new">…или новый поставщик</label><input type="text" name="new_supplier" id="r-new" maxlength="200" value="{{ post.new_supplier|default:'' }}"></div>
+      <div class="field"><label for="r-doc">Накладная №</label><input type="text" name="doc_number" id="r-doc" maxlength="100" value="{{ post.doc_number|default:'' }}"></div>
+      {% endif %}
+      <div class="field full"><label for="r-com">Комментарий</label><input type="text" name="comment" id="r-com" maxlength="255" value="{{ post.comment|default:'' }}"></div>
+    </div>
+  </div>
+
+  <div class="card mb">
+    <h2>Позиции</h2>
+    <div style="overflow-x:auto"><table class="items" style="width:100%;min-width:760px">
+      <thead><tr class="muted small"><td>Позиция</td><td style="width:100px">Кол-во</td><td style="width:140px">Цена закупки за ед., ₸</td><td style="width:140px">Серия</td><td style="width:160px">Годен до</td><td style="width:120px" class="right">Сумма</td><td></td></tr></thead>
+      <tbody id="lines"></tbody>
+      <tfoot><tr><td colspan="5" class="right"><b>Итого</b></td><td class="right"><b id="sum">0</b> ₸</td><td></td></tr></tfoot>
+    </table></div>
+    <button type="button" class="btn sm" id="addline" style="margin-top:8px">+ Строка</button>
+    <p class="muted small">Цену можно не указывать, если её нет в накладной, — тогда прибыль по этой партии будет помечена «неполной».</p>
+  </div>
+
+  {% if director and not initial_mode %}
+  <div class="card mb">
+    <h2>Оплата поставщику</h2>
+    <label class="radio-row"><input type="radio" name="pay" value="debt" checked> В долг поставщику — оплачу позже из карточки прихода</label>
+    <label class="radio-row"><input type="radio" name="pay" value="paid"> Оплачено сейчас (на дату прихода):
+      <select name="pay_method" style="width:200px;display:inline-block">{% for v, l in methods %}<option value="{{ v }}">{{ l }}</option>{% endfor %}</select></label>
+  </div>
+  {% elif not initial_mode %}<p class="muted small">Оплату поставщику проводит директор в карточке прихода.</p>{% endif %}
+  <button class="btn primary" type="submit">Провести {% if initial_mode %}остатки{% else %}приход{% endif %}</button>
+</form>
+
+<template id="linetpl">
+  <tr>
+    <td style="min-width:200px"><select name="line_service" required><option value="">— выберите —</option>{% for s in items %}<option value="{{ s.pk }}">{{ s.name }} ({{ s.unit }})</option>{% endfor %}</select></td>
+    <td><input type="number" name="line_qty" class="q" min="1" step="1" required style="min-width:80px"></td>
+    <td><input type="text" inputmode="decimal" name="line_cost" class="c" placeholder="напр. 25" style="min-width:100px"></td>
+    <td><input type="text" name="line_lot" maxlength="100" style="min-width:90px"></td>
+    <td><input type="date" name="line_expiry"></td>
+    <td class="right"><b class="lt">0</b></td>
+    <td><button type="button" class="btn sm danger del">✕</button></td>
+  </tr>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const tb = document.getElementById('lines'), tpl = document.getElementById('linetpl');
+  const num = v => parseFloat(String(v).replace(',', '.').replace(/\s/g, '')) || 0;
+  function recalc() {
+    let s = 0;
+    tb.querySelectorAll('tr').forEach(tr => {
+      const t = num(tr.querySelector('.q').value) * num(tr.querySelector('.c').value);
+      tr.querySelector('.lt').textContent = Math.round(t).toLocaleString('ru-RU'); s += t;
+    });
+    document.getElementById('sum').textContent = Math.round(s).toLocaleString('ru-RU');
+  }
+  function add() {
+    const tr = tpl.content.firstElementChild.cloneNode(true);
+    tr.querySelector('.del').onclick = () => { tr.remove(); recalc(); };
+    tr.querySelectorAll('input').forEach(i => i.addEventListener('input', recalc));
+    tb.appendChild(tr);
+  }
+  document.getElementById('addline').onclick = add;
+  add();
+})();
+</script>
+{% endblock %}

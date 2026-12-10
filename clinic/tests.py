@@ -71,7 +71,7 @@ class FlowTests(TestCase):
         r = self.client.post("/cash/new/", {
             "appointment": appt.pk, "patient": p.pk, "doctor": self.doctor.pk, "method": "kaspi",
             "item_service": [str(self.service.pk), ""], "item_name": ["", "Любая услуга"],
-            "item_price": ["11000", "2 500"], "item_qty": ["1", "2"],
+            "item_price": ["11000", "2 500"], "item_qty": ["1", "2"], "item_reason": ["договорились", ""],
             "discount_percent": "10", "discount_amount": "0"})
         self.assertEqual(r.status_code, 302)
         sale = Sale.objects.get()
@@ -137,7 +137,7 @@ class FlowTests(TestCase):
         r = self.client.post(f"/settings/clinic/service/{self.service.pk}/change/", {
             "code": self.service.code, "name": self.service.name, "category": self.service.category,
             "kind": self.service.kind, "unit": self.service.unit, "price": "13500",
-            "duration_min": 30, "is_active": "on", "min_stock": 0})
+            "duration_min": 30, "is_active": "on", "min_stock": 0, "norms-TOTAL_FORMS": 0, "norms-INITIAL_FORMS": 0})
         self.assertEqual(r.status_code, 302)
         self.service.refresh_from_db()
         self.assertEqual(self.service.price, 13500)
@@ -517,20 +517,26 @@ class ReceptionV2Tests(TestCase):
     def test_stock_flow(self):
         honey = Service.objects.create(name="Мёд", price=4500, kind=Service.KIND_PRODUCT, track_stock=True,
                                        min_stock=2)
-        self.client.post("/stock/", {"service": honey.pk, "kind": "in", "quantity": "5", "comment": "поставка"})
+        r = self.client.post("/stock/receipts/new/", {"date": timezone.localdate().isoformat(),
+                                                      "new_supplier": "Пасека", "line_service": [honey.pk],
+                                                      "line_qty": ["5"], "line_cost": ["3000"]})
+        self.assertEqual(r.status_code, 302)
         self.assertEqual(honey.stock, 5)
         r = self._sell(item_service=[str(honey.pk)], item_name=[""], item_price=["4500"], item_qty=["3"])
         sale = Sale.objects.get()
         self.assertEqual(honey.stock, 2)
+        self.assertEqual(sale.items.get().cost_total, 9000)  # себестоимость проданного по FIFO
         self.assertContains(self.client.get(r["Location"]), "заканчивается")
         self.client.post(f"/cash/{sale.pk}/refund/", {"reason": "вернули банку"})
         self.assertEqual(honey.stock, 5)
-        r = self.client.post("/stock/", {"service": honey.pk, "kind": "writeoff", "quantity": "1"}, follow=True)
-        self.assertContains(r, "укажите причину")
-        r = self.client.post("/stock/", {"service": honey.pk, "kind": "adjust", "quantity": "4"}, follow=True)
-        self.assertContains(r, "проводит директор")  # ресепшн инвентаризацию не делает
+        # Корректировки — только директор и только с причиной.
+        self.assertEqual(self.client.get("/stock/adjust/").status_code, 403)
         self.client.force_login(self.dir)
-        self.client.post("/stock/", {"service": honey.pk, "kind": "adjust", "quantity": "4", "comment": "пересчёт"})
+        r = self.client.post("/stock/adjust/", {"kind": "writeoff", "reason": "", "line_service": [honey.pk],
+                                                "line_qty": ["1"]})
+        self.assertContains(r, "Укажите причину")
+        self.client.post("/stock/adjust/", {"kind": "inventory", "reason": "пересчёт", "line_service": [honey.pk],
+                                            "line_qty": ["4"]})
         self.assertEqual(honey.stock, 4)
         self.assertEqual(self.client.get("/stock/").status_code, 200)
 
@@ -635,7 +641,8 @@ class SettingsAdminTests(TestCase):
             self.assertEqual(self.client.get(url).status_code, 200, url)
         r = self.client.post(f"/settings/clinic/service/{svc.pk}/change/", {
             "code": svc.code, "name": svc.name, "category": svc.category, "kind": svc.kind,
-            "unit": svc.unit, "price": "13000", "duration_min": 30, "is_active": "on", "min_stock": 0})
+            "unit": svc.unit, "price": "13000", "duration_min": 30, "is_active": "on", "min_stock": 0,
+            "norms-TOTAL_FORMS": 0, "norms-INITIAL_FORMS": 0})
         self.assertEqual(r.status_code, 302)
         svc.refresh_from_db()
         self.assertEqual(svc.price, 13000)
@@ -654,3 +661,280 @@ class FirstRunTests(TestCase):
                                          "password1": "Strong-Pass-2026", "password2": "Strong-Pass-2026"})
         self.assertEqual(r.status_code, 302)
         self.assertTrue(User.objects.get(username="boss").is_superuser)
+
+
+class FinanceStockTests(TestCase):
+    """Склад по партиям (FIFO), списание на услуги, Invivo, расходы, отчёт о прибыли."""
+
+    def setUp(self):
+        from .models import ServiceMaterial
+        self.rec = User.objects.create_user("rec", password="Pass12345!x")
+        self.rec.groups.add(Group.objects.get(name="Ресепшн"))
+        self.dir = User.objects.create_user("dir", password="Pass12345!x", is_staff=True)
+        self.dir.groups.add(Group.objects.get(name="Директор"))
+        self.client.force_login(self.dir)
+        self.today = timezone.localdate()
+        self.doctor = Doctor.objects.create(full_name="Склад Врач", specialty="Процедурный")
+        self.patient = Patient.objects.create(last_name="Учётов", first_name="Марат")
+        self.syringe = Service.objects.create(name="Шприц 5 мл", price=0, kind=Service.KIND_MATERIAL,
+                                              unit="шт", track_stock=True, min_stock=3)
+        self.inj = Service.objects.create(name="Укол", price=3000, duration_min=15)
+        ServiceMaterial.objects.create(service=self.inj, material=self.syringe, quantity=2)
+        self.lab = Service.objects.create(name="ОАК (Invivo)", price=8000, kind=Service.KIND_LAB, cost=5000)
+
+    def _receive(self, qty="10", cost="25", service=None, **extra):
+        data = {"date": self.today.isoformat(), "new_supplier": "МедСнаб",
+                "line_service": [(service or self.syringe).pk], "line_qty": [qty], "line_cost": [cost]}
+        data.update(extra)
+        return self.client.post("/stock/receipts/new/", data)
+
+    def _sell(self, **extra):
+        data = {"patient": self.patient.pk, "doctor": self.doctor.pk, "method": "cash",
+                "item_service": [str(self.inj.pk)], "item_name": [""], "item_price": ["3000"], "item_qty": ["1"],
+                "discount_percent": "0", "discount_amount": "0"}
+        data.update(extra)
+        return self.client.post("/cash/new/", data)
+
+    def _report(self, **params):
+        from urllib.parse import urlencode
+        r = self.client.get("/reports/profit/?" + urlencode(params))
+        self.assertEqual(r.status_code, 200)
+        return r.context
+
+    # --- критерий 1: приход 10 шприцев по 25 ₸
+    def test_receipt_sets_stock_and_value(self):
+        from . import inventory
+        from .models import StockMove, StockReceipt
+        r = self._receive(doc_number="Н-15")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.syringe.stock, 10)
+        self.assertEqual(inventory.stock_value(self.syringe), (250, True))
+        receipt = StockReceipt.objects.get()
+        self.assertEqual((receipt.total, receipt.debt, receipt.supplier.name), (250, 250, "МедСнаб"))
+        move = StockMove.objects.get()
+        self.assertEqual((move.kind, move.quantity, move.unit_cost, move.created_by), ("in", 10, 25, self.dir))
+        self.assertEqual(self.client.get("/stock/").context["total_value"], 250)
+        self.assertEqual(self.client.get(f"/stock/receipts/{receipt.pk}/").status_code, 200)
+
+    # --- критерий 2: списание 2 шт. — остаток 8, себестоимость 50 ₸ в прибыли
+    def test_writeoff_cost_goes_to_profit(self):
+        from .models import AuditLog, StockAdjustment
+        self._receive()
+        r = self.client.post("/stock/adjust/", {"kind": "writeoff", "reason": "упали на пол",
+                                                "line_service": [self.syringe.pk], "line_qty": ["2"]})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.syringe.stock, 8)
+        adj = StockAdjustment.objects.get()
+        self.assertEqual((adj.reason, adj.created_by), ("упали на пол", self.dir))
+        ctx = self._report(**{"from": self.today.isoformat(), "to": self.today.isoformat()})
+        self.assertEqual(ctx["writeoffs"], 50)
+        self.assertEqual(ctx["profit"], -50)
+        self.assertFalse(ctx["is_incomplete"])
+        self.assertTrue(AuditLog.objects.filter(action__startswith="Склад: списание").exists())
+        # Больше, чем есть, списать нельзя — остаток не уходит в минус.
+        r = self.client.post("/stock/adjust/", {"kind": "writeoff", "reason": "x",
+                                                "line_service": [self.syringe.pk], "line_qty": ["9"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.syringe.stock, 8)
+
+    def test_fifo_and_inventory(self):
+        from . import inventory
+        from .models import StockAdjustment, StockMove
+        self._receive(qty="10", cost="25")
+        self._receive(qty="5", cost="30")
+        moves, cost = inventory.consume(self.dir, self.syringe, 12, StockMove.KIND_WRITEOFF, "тест")
+        self.assertEqual(cost, 10 * 25 + 2 * 30)
+        self.assertEqual(self.syringe.stock, 3)
+        adj = StockAdjustment.objects.create(kind="inventory", reason="пересчёт", created_by=self.dir)
+        diff, _ = inventory.set_actual(self.dir, self.syringe, 5, adj)  # излишек 2 по последней цене
+        self.assertEqual((diff, self.syringe.stock), (2, 5))
+        self.assertEqual(sum(b.remaining for b in self.syringe.batches.all()), 5)
+
+    # --- окно списания материалов при статусе «Принят»
+    def test_materials_written_off_when_service_done(self):
+        from .models import StockMove
+        self._receive()
+        appt = Appointment.objects.create(patient=self.patient, doctor=self.doctor, service=self.inj,
+                                          date=self.today, start_time=datetime.time(10, 0), duration_min=15)
+        self.assertEqual(self.syringe.stock, 10)  # запись создана — ничего не списано
+        self.client.force_login(self.rec)
+        r = self.client.post(f"/appointments/{appt.pk}/status/", {"status": "done"})
+        self.assertRedirects(r, f"/appointments/{appt.pk}/materials/", fetch_redirect_response=False)
+        r = self.client.get(f"/appointments/{appt.pk}/materials/")
+        self.assertEqual(r.context["need"][0][1], 2)  # норматив
+        self.client.post(f"/appointments/{appt.pk}/materials/",
+                         {"line_service": [self.syringe.pk], "line_qty": ["3"]})  # фактически 3
+        self.assertEqual(self.syringe.stock, 7)
+        appt.refresh_from_db()
+        self.assertIsNotNone(appt.materials_at)
+        use = StockMove.objects.get(kind="use")
+        self.assertEqual((use.appointment, use.created_by, use.quantity), (appt, self.rec, -3))
+        # Повторно не списывается; отмена — с причиной, материалы возвращаются.
+        self.client.post(f"/appointments/{appt.pk}/materials/", {"line_service": [self.syringe.pk], "line_qty": ["3"]})
+        self.assertEqual(self.syringe.stock, 7)
+        self.client.post(f"/appointments/{appt.pk}/materials/cancel/", {"reason": "ошиблись"})
+        self.assertEqual(self.syringe.stock, 10)
+        self.client.force_login(self.dir)
+        ctx = self._report()
+        self.assertEqual(ctx["materials"], 0)  # расход и отмена взаимно гасятся
+        self.assertEqual(ctx["revenue"], 0)  # материалы на услугу — не выручка
+
+    def test_materials_can_be_postponed(self):
+        self._receive()
+        appt = Appointment.objects.create(patient=self.patient, doctor=self.doctor, service=self.inj,
+                                          date=self.today, start_time=datetime.time(11, 0), duration_min=15,
+                                          status="done")
+        r = self.client.post(f"/appointments/{appt.pk}/materials/", {"action": "skip"})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.syringe.stock, 10)
+
+    # --- критерий 3: изменение прайса не меняет проведённый чек
+    def test_price_list_change_keeps_old_sale(self):
+        self._sell()
+        sale = Sale.objects.get()
+        self.inj.price = 9999
+        self.inj.save()
+        sale.refresh_from_db()
+        item = sale.items.get()
+        self.assertEqual((sale.total, item.price, item.list_price), (3000, 3000, 3000))
+
+    # --- критерий 4: ручная цена в чеке — с причиной и видна в истории
+    def test_manual_price_needs_reason_and_is_visible(self):
+        from .models import AuditLog
+        r = self._sell(item_price=["2500"])
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "укажите причину")
+        self.assertFalse(Sale.objects.exists())
+        r = self._sell(item_price=["2500"], item_reason=["постоянный пациент"])
+        self.assertEqual(r.status_code, 302)
+        item = Sale.objects.get().items.get()
+        self.assertEqual((item.price, item.list_price, item.price_reason, item.price_changed),
+                         (2500, 3000, "постоянный пациент", True))
+        page = self.client.get(r["Location"])
+        self.assertContains(page, "постоянный пациент")
+        self.assertTrue(AuditLog.objects.filter(details__contains="постоянный пациент").exists())
+
+    # --- критерий 5: Invivo — сумма пациента, лаборатории и разница
+    def test_lab_margin(self):
+        r = self._sell(item_service=[str(self.lab.pk)], item_price=["8000"], item_labcost=["5200"])
+        self.assertEqual(r.status_code, 302)
+        item = Sale.objects.get().items.get()
+        self.assertEqual((item.kind, item.lab_cost_total), ("lab", 5200))
+        page = self.client.get(r["Location"])
+        self.assertEqual(page.context["history"][0].lab_margin, 2800)
+        ctx = self._report()
+        self.assertEqual((ctx["lab_patient"], ctx["lab_cost"], ctx["lab_margin"]), (8000, 5200, 2800))
+        self.assertEqual(ctx["profit"], 2800)
+        self.assertEqual(ctx["lab_debt_all"], 5200)
+        # Оплата лаборатории — движение денег, в прибыль повторно не идёт.
+        self.client.post("/expenses/", {"category": "lab", "amount": "5200", "method": "bank",
+                                        "date": self.today.isoformat()})
+        ctx = self._report()
+        self.assertEqual((ctx["profit"], ctx["lab_paid_sum"], ctx["lab_debt_all"]), (2800, 5200, 0))
+
+    # --- критерий 6: отчёт сходится с чеками, скидками и возвратами; суммы раскрываются
+    def test_report_reconciles_and_drills_down(self):
+        honey = Service.objects.create(name="Мёд", price=4000, kind=Service.KIND_PRODUCT, track_stock=True)
+        self._receive(qty="5", cost="1500", service=honey)
+        self._sell(item_service=[str(self.inj.pk), str(honey.pk)], item_name=["", ""],
+                   item_price=["3000", "4000"], item_qty=["1", "2"], discount_percent="10")  # 11 000 − 1 100
+        self._sell(method="kaspi")  # 3 000, потом полный возврат
+        back = Sale.objects.order_by("pk").last()
+        self.client.post(f"/cash/{back.pk}/refund/", {"reason": "передумал"})
+        self.client.post("/expenses/", {"category": "rent", "amount": "2000", "method": "cash",
+                                        "date": self.today.isoformat(), "comment": "аренда"})
+        ctx = self._report()
+        self.assertEqual((ctx["revenue_gross"], ctx["discounts"], ctx["revenue"]), (11000, 1100, 9900))
+        self.assertEqual(ctx["cogs"], 3000)
+        self.assertEqual(ctx["gross"], 6900)
+        self.assertEqual(ctx["profit"], 4900)
+        self.assertEqual((ctx["received"], ctx["returned"]), (12900, 3000))
+        self.assertEqual(ctx["cash_net"], 12900 - 3000 - 2000)
+        cash = next(m for m in ctx["by_method"] if m["code"] == "cash")
+        self.assertEqual((cash["in"], cash["spent"]), (9900, 2000))
+        # Каждая сумма открывает свои операции.
+        from . import finance
+        for section in finance.SECTIONS:
+            r = self.client.get(f"/reports/profit/{section}/")
+            self.assertEqual(r.status_code, 200, section)
+        r = self.client.get("/reports/profit/sales/")
+        sale = Sale.objects.order_by("pk").first()
+        self.assertContains(r, f"/cash/{sale.pk}/")
+        self.assertEqual(r.context["total"], 9900)
+        r = self.client.get("/reports/profit/cogs/")
+        self.assertContains(r, "Мёд")
+        self.assertEqual(self.client.get("/reports/profit/nope/").status_code, 404)
+        r = self.client.get("/reports/profit/export/")
+        self.assertTrue(r.content.startswith(b"PK"))
+        # Фильтр по способу оплаты: только Kaspi.
+        ctx = self._report(method="kaspi")
+        self.assertEqual((ctx["received"], ctx["returned"]), (3000, 3000))
+
+    def test_profit_marked_incomplete_without_cost(self):
+        honey = Service.objects.create(name="Мёд", price=4000, kind=Service.KIND_PRODUCT, track_stock=True)
+        self._receive(qty="5", cost="", service=honey)  # в накладной нет цены
+        self._sell(item_service=[str(honey.pk)], item_price=["4000"])
+        ctx = self._report()
+        self.assertTrue(ctx["is_incomplete"])
+        self.assertEqual(len(ctx["incomplete"]["goods"]), 1)
+        self.assertContains(self.client.get("/reports/profit/"), "не полностью")
+
+    def test_supplier_debt_is_paid_from_receipt(self):
+        from .models import Expense, StockReceipt
+        self._receive()
+        receipt = StockReceipt.objects.get()
+        self.client.post(f"/stock/receipts/{receipt.pk}/pay/", {"amount": "100", "method": "cash"})
+        self.assertEqual(receipt.debt, 150)
+        self.client.post(f"/stock/receipts/{receipt.pk}/pay/", {"amount": "999", "method": "bank"})
+        self.assertEqual(receipt.debt, 0)
+        self.assertEqual(sum(e.amount for e in Expense.objects.all()), 250)  # не больше долга
+        ctx = self._report()
+        self.assertEqual((ctx["supplier_paid_sum"], ctx["other_sum"], ctx["profit"]), (250, 0, 0))
+        self.assertEqual(ctx["purchased"], 250)
+        # Оплатить сразу при приходе.
+        self._receive(qty="4", cost="10", pay="paid", pay_method="kaspi")
+        self.assertEqual(StockReceipt.objects.order_by("pk").last().debt, 0)
+
+    def test_expense_cancel_keeps_record(self):
+        from .models import Expense
+        self.client.post("/expenses/", {"category": "salary", "amount": "50000", "method": "cash"})
+        exp = Expense.objects.get()
+        r = self.client.post(f"/expenses/{exp.pk}/cancel/", {"reason": ""})
+        exp.refresh_from_db()
+        self.assertIsNone(exp.cancelled_at)
+        self.client.post(f"/expenses/{exp.pk}/cancel/", {"reason": "ошибка суммы", "next": "/expenses/"})
+        exp.refresh_from_db()
+        self.assertIsNotNone(exp.cancelled_at)
+        self.assertEqual(self._report()["other_sum"], 0)
+        r = self.client.post("/expenses/", {"category": "supplier", "amount": "100", "method": "cash"})
+        self.assertContains(r, "из прихода")
+
+    def test_shift_subtracts_cash_expenses(self):
+        self._sell()  # 3 000 наличными
+        self.client.post("/expenses/", {"category": "household", "amount": "500", "method": "cash"})
+        self.client.post("/expenses/", {"category": "household", "amount": "700", "method": "kaspi"})
+        r = self.client.get(f"/cash/close/?date={self.today.isoformat()}")
+        self.assertEqual((r.context["nums"]["expense_cash"], r.context["nums"]["net"]), (500, 2500))
+
+    def test_roles(self):
+        self.client.force_login(self.rec)
+        for url in ["/reports/profit/", "/reports/profit/sales/", "/reports/profit/export/", "/expenses/",
+                    "/stock/adjust/"]:
+            self.assertEqual(self.client.get(url).status_code, 403, url)
+        # Ресепшн проводит приход, но не видит стоимость и не может «оплатить».
+        self._receive(pay="paid")
+        from .models import Expense, StockReceipt
+        self.assertFalse(Expense.objects.exists())
+        page = self.client.get("/stock/")
+        self.assertNotContains(page, "Стоимость остатка")
+        self.assertNotContains(page, "Корректировка")
+        r = self.client.get(f"/stock/receipts/{StockReceipt.objects.get().pk}/")
+        self.assertNotContains(r, "Цена ед.")
+        r = self.client.get("/stock/receipts/new/?initial=1")
+        self.assertEqual(r.status_code, 302)
+
+    def test_low_stock_badge(self):
+        self._receive(qty="2")
+        r = self.client.get("/stock/")
+        self.assertEqual(r.context["stock_alerts"], 1)
+        self.assertContains(r, "Заканчивается")

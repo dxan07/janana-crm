@@ -103,9 +103,12 @@
   <tr>
     <td><select name="item_service" class="svc"><option value="">— вручную —</option>
       {% regroup services by category as groups %}
-      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}" data-price="{{ s.price|floatformat:'0u' }}" data-name="{{ s.name }}">{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
+      {% for g in groups %}<optgroup label="{{ g.grouper|default:'Прочее' }}">{% for s in g.list %}<option value="{{ s.pk }}" data-price="{{ s.price|floatformat:'0u' }}" data-name="{{ s.name }}" data-kind="{{ s.kind }}"{% if s.kind == 'lab' and s.cost is not None %} data-cost="{{ s.cost|floatformat:'0u' }}"{% endif %}>{{ s.code }} {{ s.name }} — {{ s.price|floatformat:"0g" }}</option>{% endfor %}</optgroup>{% endfor %}
     </select></td>
-    <td><input type="text" name="item_name" class="nm" placeholder="Название услуги или товара"></td>
+    <td><input type="text" name="item_name" class="nm" placeholder="Название услуги или товара">
+      <input type="text" name="item_reason" class="rs" maxlength="255" placeholder="Причина: цена не как в прайсе" style="display:none;margin-top:4px">
+      <label class="small lcl" style="display:none;margin-top:4px;color:var(--ink)">🧪 Оплатить лаборатории, ₸
+        <input type="number" name="item_labcost" class="lc" min="0" step="1" style="width:120px;display:inline-block"></label></td>
     <td><input type="number" name="item_price" class="pr" min="0" step="1" value="0"></td>
     <td><input type="number" name="item_qty" class="qt" min="1" step="1" value="1"></td>
     <td class="right"><b class="lt">0</b></td>
@@ -126,6 +129,13 @@
     rows.querySelectorAll('tr').forEach(function (tr) {
       const p = parseFloat(tr.querySelector('.pr').value) || 0;
       const q = parseInt(tr.querySelector('.qt').value) || 1;
+      // Цена не как в прайсе — нужна причина; лаборатория — сумма для лаборатории.
+      const o = tr.querySelector('.svc').selectedOptions[0];
+      const fromList = o && o.value, kind = fromList ? o.dataset.kind : '';
+      const changed = fromList && kind !== 'lab' && p !== parseFloat(o.dataset.price);
+      const rs = tr.querySelector('.rs');
+      rs.style.display = changed ? 'block' : 'none'; rs.required = !!changed;
+      tr.querySelector('.lcl').style.display = kind === 'lab' ? 'block' : 'none';
       tr.querySelector('.lt').textContent = fmt(p * q); sub += p * q;
     });
     const dp = parseFloat(document.getElementById('disc_p').value) || 0;
@@ -150,11 +160,14 @@
       tr.querySelector('.nm').value = item.name || '';
       tr.querySelector('.pr').value = item.price || 0;
       tr.querySelector('.qt').value = item.qty || 1;
+      tr.querySelector('.rs').value = item.reason || '';
+      tr.querySelector('.lc').value = item.lab_cost || '';
     }
     svc.addEventListener('change', function () {
       const o = svc.selectedOptions[0];
       if (o && o.dataset.price !== undefined) {
         tr.querySelector('.nm').value = o.dataset.name; tr.querySelector('.pr').value = o.dataset.price;
+        tr.querySelector('.lc').value = o.dataset.cost || '';
       }
       recalc();
     });

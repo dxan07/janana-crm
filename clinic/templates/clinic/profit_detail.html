@@ -1,0 +1,18 @@
+{% extends "clinic/base.html" %}
+{% block title %}{{ title }} — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>{{ title }}</h1><div class="muted">{{ f.start|date:"d.m.Y" }} — {{ f.end|date:"d.m.Y" }}{% if total is not None %} · итого {{ total|floatformat:"0g" }} ₸{% endif %}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'profit_report' %}?{{ q }}">← Деньги и прибыль</a>
+</div>
+<div class="card">
+  <table class="list">
+    <thead><tr>{% for h in head %}<th>{{ h }}</th>{% endfor %}<th></th></tr></thead>
+    <tbody>{% for r in rows %}
+      <tr>{% for c in r.cells %}<td{% if c.num %} class="right nowrap"{% endif %}>{{ c.text }}</td>{% endfor %}
+        <td>{% if r.url %}<a href="{{ r.url }}">открыть →</a>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="{{ head|length|add:1 }}" class="muted">Нет операций.</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endblock %}

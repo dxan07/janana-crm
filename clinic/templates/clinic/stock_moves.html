@@ -1,0 +1,29 @@
+{% extends "clinic/base.html" %}
+{% block title %}Журнал склада — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Журнал движений склада</h1><div class="muted">Каждое движение: дата, позиция, количество, цена, основание и сотрудник. Не удаляются.</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'stock' %}">← Склад</a>
+</div>
+<form method="get" class="card mb" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+  <div class="field"><label>Позиция</label><select name="service" style="width:240px"><option value="">Все</option>{% for s in items %}<option value="{{ s.pk }}" {% if f.service == s.pk|stringformat:"s" %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Операция</label><select name="kind" style="width:200px"><option value="">Все</option>{% for v, l in kinds %}<option value="{{ v }}" {% if f.kind == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+  <div class="field"><label>С</label><input type="date" name="from" value="{{ f.from }}" style="width:150px"></div>
+  <div class="field"><label>По</label><input type="date" name="to" value="{{ f.to }}" style="width:150px"></div>
+  <button class="btn primary" type="submit">Показать</button>
+</form>
+<div class="card">
+  <table class="list">
+    <thead><tr><th>Когда</th><th>Позиция</th><th>Операция</th><th class="right">Кол-во</th>{% if director %}<th class="right">Цена ед., ₸</th>{% endif %}<th>Партия</th><th>Основание</th><th>Кто</th></tr></thead>
+    <tbody>{% for m in moves %}
+      <tr><td class="nowrap">{{ m.created_at|date:"d.m.Y H:i" }}</td><td>{{ m.service.name }}</td><td>{{ m.get_kind_display }}</td>
+        <td class="right"><b>{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</b></td>
+        {% if director %}<td class="right">{% if m.unit_cost is not None %}{{ m.unit_cost|floatformat:"2g" }}{% else %}<span class="muted">нет цены</span>{% endif %}</td>{% endif %}
+        <td class="small">{% if m.batch %}{% if m.batch.lot %}{{ m.batch.lot }}{% endif %}{% if m.batch.expiry %} до {{ m.batch.expiry|date:"d.m.Y" }}{% endif %}{% endif %}</td>
+        <td class="small">{% if m.receipt_id %}<a href="{% url 'receipt_detail' m.receipt_id %}">{{ m.receipt }}</a>{% elif m.sale_id %}<a href="{% url 'sale_detail' m.sale_id %}">Чек №{{ m.sale_id }}</a>{% elif m.appointment_id %}<a href="{% url 'appointment_materials' m.appointment_id %}">{{ m.appointment.patient.full_name }}, {{ m.appointment.doctor.full_name }}</a>{% elif m.adjustment_id %}{{ m.adjustment }}: {{ m.adjustment.reason }}{% endif %}{% if m.comment and not m.adjustment_id %}<br><span class="muted">{{ m.comment }}</span>{% endif %}</td>
+        <td class="muted small">{{ m.created_by.username|default:"" }}</td></tr>
+    {% empty %}<tr><td colspan="8" class="muted">Движений нет.</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,82 @@
+{% extends "clinic/base.html" %}
+{% block title %}Деньги и прибыль — JanAna CRM{% endblock %}
+{% block content %}
+<div class="topbar">
+  <div><h1>Деньги и прибыль</h1><div class="muted">{{ f.start|date:"d.m.Y" }} — {{ f.end|date:"d.m.Y" }}</div></div>
+  <div class="spacer"></div>
+  <a class="btn" href="{% url 'expenses' %}">Расходы</a>
+  <a class="btn" href="{% url 'reports' %}">Отчёты</a>
+  <a class="btn" href="{% url 'profit_export' %}?{{ q }}">⬇ Excel</a>
+</div>
+
+<form method="get" class="card mb" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+  <div class="field"><label>С</label><input type="date" name="from" value="{{ f.start|date:'Y-m-d' }}" style="width:150px"></div>
+  <div class="field"><label>По</label><input type="date" name="to" value="{{ f.end|date:'Y-m-d' }}" style="width:150px"></div>
+  <div class="field"><label>Врач</label><select name="doctor" style="width:170px"><option value="">Все</option>{% for d in doctors %}<option value="{{ d.pk }}" {% if f.doctor == d.pk %}selected{% endif %}>{{ d.full_name }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Кассир</label><select name="cashier" style="width:130px"><option value="">Все</option>{% for u in cashiers %}<option value="{{ u.pk }}" {% if f.cashier == u.pk %}selected{% endif %}>{{ u.username }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Способ оплаты</label><select name="method" style="width:150px"><option value="">Все</option>{% for v, l in methods %}<option value="{{ v }}" {% if f.method == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Позиция</label><select name="item" style="width:200px"><option value="">Все</option>{% for s in services %}<option value="{{ s.pk }}" {% if f.item == s.pk %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></div>
+  <div class="field"><label>Поставщик</label><select name="supplier" style="width:150px"><option value="">Все</option>{% for s in suppliers %}<option value="{{ s.pk }}" {% if f.supplier == s.pk %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></div>
+  <button class="btn primary" type="submit">Показать</button>
+</form>
+<p class="muted small" style="margin-top:-6px">Врач, кассир и способ оплаты фильтруют чеки и связанные с ними операции; позиция — строки чеков и движения склада; поставщик — приходы и выплаты.</p>
+
+{% if is_incomplete %}
+<div class="alert mb">⚠ Прибыль рассчитана <b>не полностью</b>: у части операций нет себестоимости (старые остатки или приходы без цены, лаборатория без суммы). Значения не подставляются наугад. <a href="{% url 'profit_detail' 'incomplete' %}?{{ q }}">Какие операции →</a></div>
+{% endif %}
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>Прибыль</h2>
+    <table class="list"><tbody>
+      <tr><td>Выручка без скидок</td><td class="right"><a href="{% url 'profit_detail' 'sales' %}?{{ q }}">{{ revenue_gross|floatformat:"0g" }}</a></td></tr>
+      <tr><td>− скидки</td><td class="right">{{ discounts|floatformat:"0g" }}</td></tr>
+      {% if part_refunds_of_paid %}<tr><td>− частичные возвраты по этим чекам</td><td class="right">{{ part_refunds_of_paid|floatformat:"0g" }}</td></tr>{% endif %}
+      <tr><td><b>Выручка</b></td><td class="right"><b><a href="{% url 'profit_detail' 'sales' %}?{{ q }}">{{ revenue|floatformat:"0g" }}</a></b></td></tr>
+      <tr><td>− себестоимость проданных товаров</td><td class="right"><a href="{% url 'profit_detail' 'cogs' %}?{{ q }}">{{ cogs|floatformat:"0g" }}</a>{% if incomplete.goods %} <span class="badge">неполн.</span>{% endif %}</td></tr>
+      <tr><td>− материалы на услуги</td><td class="right"><a href="{% url 'profit_detail' 'materials' %}?{{ q }}">{{ materials|floatformat:"0g" }}</a>{% if incomplete.materials %} <span class="badge">неполн.</span>{% endif %}</td></tr>
+      <tr><td>− списания и инвентаризация</td><td class="right"><a href="{% url 'profit_detail' 'writeoffs' %}?{{ q }}">{{ writeoffs|floatformat:"0g" }}</a>{% if incomplete.writeoffs %} <span class="badge">неполн.</span>{% endif %}</td></tr>
+      <tr><td>− лаборатории (Invivo и др.)</td><td class="right"><a href="{% url 'profit_detail' 'lab' %}?{{ q }}">{{ lab_cost|floatformat:"0g" }}</a>{% if incomplete.lab %} <span class="badge">неполн.</span>{% endif %}</td></tr>
+      <tr><td><b>Валовая прибыль</b></td><td class="right"><b>{{ gross|floatformat:"0g" }}</b></td></tr>
+      <tr><td>− прочие расходы клиники</td><td class="right"><a href="{% url 'profit_detail' 'other' %}?{{ q }}">{{ other_sum|floatformat:"0g" }}</a></td></tr>
+      <tr><td><b>Прибыль после прочих расходов</b></td><td class="right"><b style="font-size:18px">{{ profit|floatformat:"0g" }}</b> ₸</td></tr>
+    </tbody></table>
+    <p class="muted small">Выручка — чеки «Оплачен» за период (по дате чека), как в «Отчётах». Закупка в прибыль не входит: товар становится расходом, когда его продали или израсходовали.</p>
+  </div>
+
+  <div class="card">
+    <h2>Движение денег</h2>
+    <table class="list"><tbody>
+      <tr><td>Получено от пациентов (чеки и доплаты долгов)</td><td class="right"><a href="{% url 'profit_detail' 'received' %}?{{ q }}">{{ received|floatformat:"0g" }}</a></td></tr>
+      <tr><td>− возвращено пациентам</td><td class="right"><a href="{% url 'profit_detail' 'refunds' %}?{{ q }}">{{ returned|floatformat:"0g" }}</a></td></tr>
+      <tr><td>− оплачено поставщикам (закупки)</td><td class="right"><a href="{% url 'profit_detail' 'supplier_paid' %}?{{ q }}">{{ supplier_paid_sum|floatformat:"0g" }}</a></td></tr>
+      <tr><td>− оплачено лабораториям</td><td class="right"><a href="{% url 'profit_detail' 'lab_paid' %}?{{ q }}">{{ lab_paid_sum|floatformat:"0g" }}</a></td></tr>
+      <tr><td>− прочие расходы</td><td class="right"><a href="{% url 'profit_detail' 'other' %}?{{ q }}">{{ other_sum|floatformat:"0g" }}</a></td></tr>
+      <tr><td><b>Итого движение денег</b></td><td class="right"><b>{{ cash_net|floatformat:"0g" }}</b> ₸</td></tr>
+    </tbody></table>
+    <h3 style="margin-top:14px">По способам оплаты</h3>
+    <table class="list">
+      <thead><tr><th>Способ</th><th class="right">Пришло</th><th class="right">Возвраты</th><th class="right">Расходы</th><th class="right">Итого</th></tr></thead>
+      <tbody>{% for m in by_method %}<tr><td>{{ m.label }}</td><td class="right">{{ m.in|floatformat:"0g" }}</td><td class="right">{{ m.out|floatformat:"0g" }}</td><td class="right">{{ m.spent|floatformat:"0g" }}</td><td class="right"><b>{{ m.net|floatformat:"0g" }}</b></td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Лаборатории (Invivo)</h2>
+    <table class="list"><tbody>
+      <tr><td>Оплата пациентов (со скидкой)</td><td class="right">{{ lab_patient|floatformat:"0g" }}</td></tr>
+      <tr><td>Стоимость лаборатории</td><td class="right">{{ lab_cost|floatformat:"0g" }}</td></tr>
+      <tr><td><b>Разница</b></td><td class="right"><b><a href="{% url 'profit_detail' 'lab' %}?{{ q }}">{{ lab_margin|floatformat:"0g" }}</a></b></td></tr>
+      <tr><td class="muted">Долг лабораториям за всё время (начислено − оплачено)</td><td class="right muted">{{ lab_debt_all|floatformat:"0g" }}</td></tr>
+    </tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>Склад</h2>
+    <table class="list"><tbody>
+      <tr><td>Закуплено за период (приходы)</td><td class="right"><a href="{% url 'profit_detail' 'receipts' %}?{{ q }}">{{ purchased|floatformat:"0g" }}</a></td></tr>
+      <tr><td>Стоимость остатков сейчас</td><td class="right"><a href="{% url 'profit_detail' 'stock' %}?{{ q }}">{{ stock_value|floatformat:"0g" }}</a>{% if not stock_known %} <span class="badge">неполн.</span>{% endif %}</td></tr>
+    </tbody></table>
+  </div>
+</div>
+{% endblock %}
