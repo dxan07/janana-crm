@@ -52,7 +52,7 @@
     {% for b in blocks %}
       <a class="appt {{ b.a.status }}" href="{% url 'appointment_edit' b.a.pk %}"
          style="grid-column:{{ b.col }};grid-row:{{ b.row }} / span {{ b.span }}">
-        <span class="t">{{ b.a.start_time|time:"H:i" }}{% if b.paid %} <span class="paid">✓</span>{% endif %}</span>
+        <span class="t">{{ b.a.start_time|time:"H:i" }}{% if b.paid %} <span class="paid">✓</span>{% endif %}{% if b.course_label %} <span class="c">· {{ b.course_label }}</span>{% endif %}</span>
         <span class="n">{{ b.a.patient.last_name }} {{ b.a.patient.first_name|slice:":1" }}.</span>
         {% if b.span > 1 %}<span class="s">{{ b.a.service.name|default:b.a.note }}</span>{% endif %}
       </a>

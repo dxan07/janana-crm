@@ -10,9 +10,21 @@
   <a class="btn" href="{% url 'sale_list' %}">← Касса</a>
 </div>
 {% for e in errors %}<div class="alert">{{ e }}</div>{% endfor %}
+{% if course %}
+  <div class="info">🔁 Оплата всего курса <a href="{{ course.get_absolute_url }}">«{{ course.name }}»</a>: {{ course.sessions_total }} сеансов, скидка {{ course.discount_percent|floatformat:"-2" }}%, итого {{ course.total_price|floatformat:"0g" }} ₸. После оплаты сеансы курса не нужно оплачивать отдельно.</div>
+{% elif appt_course %}
+  {% if appt_course.is_paid %}
+    <div class="alert">Этот сеанс уже оплачен вместе с курсом «{{ appt_course.name }}» (<a href="{% url 'sale_detail' appt_course.sale.pk %}">чек №{{ appt_course.sale.pk }}</a>). Здесь можно оплатить только что-то дополнительно.</div>
+  {% elif appt_course.is_prepaid %}
+    <div class="alert">Курс «{{ appt_course.name }}» оплачивается целиком, но ещё не оплачен. <a href="{% url 'sale_new' %}?course={{ appt_course.pk }}">Оплатить весь курс →</a></div>
+  {% else %}
+    <div class="info">🔁 Сеанс курса «{{ appt_course.name }}»: цена со скидкой курса {{ appt_course.discount_percent|floatformat:"-2" }}%.</div>
+  {% endif %}
+{% endif %}
 
 <form method="post" id="saleform">{% csrf_token %}
   <input type="hidden" name="appointment" value="{{ appt.pk|default:'' }}">
+  <input type="hidden" name="course" value="{{ course.pk|default:'' }}">
   <input type="hidden" name="patient" id="id_patient" value="{{ patient.pk|default:'' }}">
   <div class="grid grid-2 mb">
     <div class="card">
@@ -34,7 +46,7 @@
         <label for="id_doctor">Кому засчитать в отчётах</label>
         <select name="doctor" id="id_doctor">
           <option value="">— без врача —</option>
-          {% for d in doctors %}<option value="{{ d.pk }}" {% if appt and appt.doctor_id == d.pk %}selected{% endif %}>{{ d }}</option>{% endfor %}
+          {% for d in doctors %}<option value="{{ d.pk }}" {% if selected_doctor == d.pk %}selected{% endif %}>{{ d }}</option>{% endfor %}
         </select>
       </div>
       <div class="field"><label for="id_comment">Комментарий</label><input type="text" name="comment" id="id_comment"></div>
@@ -55,7 +67,7 @@
     <div class="card">
       <h2>Скидка и способ оплаты</h2>
       <div class="form-grid">
-        <div class="field"><label for="disc_p">Скидка, %</label><input type="number" min="0" max="100" step="1" name="discount_percent" id="disc_p" value="{{ default_discount }}"></div>
+        <div class="field"><label for="disc_p">Скидка, %</label><input type="number" min="0" max="100" step="1" name="discount_percent" id="disc_p" value="{{ default_discount|floatformat:'-2u' }}"></div>
         <div class="field"><label for="disc_a">Скидка, ₸</label><input type="number" min="0" step="1" name="discount_amount" id="disc_a" value="0"></div>
       </div>
       <div class="field">

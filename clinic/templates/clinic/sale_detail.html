@@ -6,6 +6,7 @@
   <a class="btn" href="{% url 'sale_list' %}">← Касса</a>
   <button class="btn primary" onclick="window.print()">🖨 Печать квитанции</button>
   {% if sale.appointment %}<a class="btn" href="{% url 'appointment_edit' sale.appointment.pk %}">К записи</a>{% endif %}
+  {% if course %}<a class="btn" href="{{ course.get_absolute_url }}">🔁 К курсу</a>{% endif %}
   {% if sale.patient %}<a class="btn" href="{% url 'certificate_new' sale.patient.pk %}">📄 Справка</a>{% endif %}
 </div>
 <div class="print-page">
@@ -23,12 +24,18 @@
       {% for i in sale.items.all %}<tr><td>{{ i.name }}</td><td class="right">{{ i.price|floatformat:"0g" }}</td><td class="right">{{ i.quantity }}</td><td class="right">{{ i.line_total|floatformat:"0g" }}</td></tr>{% endfor %}
       {% if sale.discount_percent or sale.discount_amount %}<tr><td colspan="3">Скидка{% if sale.discount_percent %} {{ sale.discount_percent|floatformat:"-2" }}%{% endif %}{% if sale.discount_amount %} + {{ sale.discount_amount|floatformat:"0g" }} ₸{% endif %}</td><td class="right">−{{ sale.discount_total|floatformat:"0g" }}</td></tr>{% endif %}
       <tr><td colspan="3"><b>Итого</b> ({{ sale.get_method_display }})</td><td class="right"><b>{{ sale.total|floatformat:"0g" }}</b></td></tr>
+      {% for r in refunds %}<tr><td colspan="3">Возврат {{ r.created_at|date:"d.m.Y" }} ({{ r.get_method_display }}): {{ r.reason }}</td><td class="right">−{{ r.amount|floatformat:"0g" }}</td></tr>{% endfor %}
+      {% if refunds %}<tr><td colspan="3"><b>Оплачено с учётом возвратов</b></td><td class="right"><b>{{ sale.net_total|floatformat:"0g" }}</b></td></tr>{% endif %}
     </tbody>
   </table>
   <div class="print-sign"><div>Кассир: {{ sale.created_by.get_full_name|default:sale.created_by.username }}</div><div class="line"></div></div>
 </div>
 
-{% if sale.status == "paid" %}
+{% if course %}
+<div class="card no-print" style="max-width:760px;margin:16px auto 0">
+  <p class="muted" style="margin:0">Это оплата курса «{{ course.name }}». Возврат за непройденные сеансы оформляется в <a href="{{ course.get_absolute_url }}">карточке курса</a> кнопкой «Закрыть курс».</p>
+</div>
+{% elif sale.status == "paid" and not refunds %}
 <div class="card no-print" style="max-width:760px;margin:16px auto 0">
   <h2>Возврат</h2>
   <form method="post" action="{% url 'sale_refund' sale.pk %}" style="display:flex;gap:10px">{% csrf_token %}

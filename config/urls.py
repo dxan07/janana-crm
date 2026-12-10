@@ -26,6 +26,9 @@ urlpatterns = [
     path("patients/<int:pk>/", views.patient_detail, name="patient_detail"),
     path("patients/<int:pk>/edit/", views.patient_form, name="patient_edit"),
     path("patients/<int:patient_pk>/certificate/", views.certificate_new, name="certificate_new"),
+    path("patients/<int:patient_pk>/course/", views.course_new, name="course_new"),
+    path("courses/<int:pk>/", views.course_detail, name="course_detail"),
+    path("courses/<int:pk>/close/", views.course_close, name="course_close"),
 
     path("cash/", views.sale_list, name="sale_list"),
     path("cash/new/", views.sale_new, name="sale_new"),
