@@ -113,8 +113,36 @@ def on_exit(server, log):
         pass
 
 
+def unblock_own_files():
+    """Снять с файлов программы метку «скачано из интернета» (как «Разблокировать» в свойствах файла).
+
+    Windows ставит её на всё, что распаковано из скачанного zip. .NET отказывается
+    грузить такие DLL (pythonnet), окно WebView2 не открывается — программа уходит в браузер.
+    Трогаем только папку самой программы и только DLL/PYD/EXE.
+    """
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return 0
+    from pathlib import Path
+
+    roots = {Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)), Path(sys.executable).parent}
+    removed = 0
+    for root in roots:
+        for path in root.rglob("*"):
+            if path.suffix.lower() not in (".dll", ".pyd", ".exe"):
+                continue
+            try:
+                os.remove(str(path) + ":Zone.Identifier")
+                removed += 1
+            except OSError:  # метки нет или нет прав (Program Files) — ничего страшного
+                pass
+    if removed:
+        logging.getLogger("janana").info("Снята метка «из интернета» с файлов программы: %s", removed)
+    return removed
+
+
 def open_window(url):
     """Окно программы. Возвращает False, если окно открыть не удалось."""
+    unblock_own_files()
     try:
         import webview
     except Exception:

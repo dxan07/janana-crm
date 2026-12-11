@@ -15,7 +15,12 @@ python manage.py makemigrations --check --dry-run
 python app.py                         # окно программы (Windows)
 python app.py --server                # только сервер http://127.0.0.1:8765
 pyinstaller janana.spec               # сборка dist/JanAnaCRM/JanAnaCRM.exe
+ISCC packaging\janana.iss /DAppVersion=0.2.1   # установщик dist/installer/JanAnaCRM-Setup-0.2.1.exe (Inno Setup 6)
 ```
+
+Релиз: метка `vX.Y.Z` → GitHub Actions собирает exe, установщик и zip и прикладывает к релизу.
+Окно — pywebview + WebView2 через pythonnet (.NET): DLL с меткой «из интернета» (Zone.Identifier) .NET не грузит,
+поэтому `app.unblock_own_files()` снимает её с файлов программы перед открытием окна; иначе — запасной режим в браузере.
 
 Windows: `run-demo.bat` создаёт `.venv`, ставит зависимости, демо-данные в `demo-data/` и запускает программу.
 Данные боевой установки: `%LOCALAPPDATA%\JanAnaCRM` (переопределяется `JANANA_DATA_DIR`).
