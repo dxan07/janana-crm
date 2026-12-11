@@ -169,6 +169,10 @@ def browser_fallback(url):
 
 
 def main():
+    # Консоль Windows может быть в cp1252/cp866 — русский текст в print() ронял --server.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=APP_TITLE)
     parser.add_argument("--server", action="store_true", help="только сервер, без окна")
     parser.add_argument("--lan", action="store_true", help="доступ из локальной сети")
